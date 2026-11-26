@@ -18,4 +18,6 @@ test {
     _ = @import("input/xkb.zig");
     _ = @import("input/layout.zig");
     _ = @import("input/evdev.zig");
+    _ = @import("services/hotkey.zig");
+    _ = @import("services/routing.zig");
 }
