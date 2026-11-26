@@ -9,4 +9,5 @@ test {
     _ = @import("compositor/umbriel.zig");
     _ = @import("domain/state.zig");
     _ = @import("domain/commands.zig");
+    _ = @import("domain/events.zig");
 }
