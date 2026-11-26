@@ -248,7 +248,7 @@ pub const Repository = struct {
     }
 
     pub fn save(self: *Repository, value: *const config.KeystrokeConfig) !void {
-        const directory_z = try self.allocator.dupeZ(u8, self.config_dir);
+        const directory_z = try self.allocator.dupeSentinel(u8, self.config_dir, 0);
         defer self.allocator.free(directory_z);
         const mkdir_result = std.os.linux.mkdir(directory_z, 0o755);
         const mkdir_err = std.os.linux.errno(mkdir_result);

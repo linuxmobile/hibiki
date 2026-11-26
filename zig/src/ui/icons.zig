@@ -15,6 +15,20 @@ pub fn trayColors(theme: Theme) TrayColors {
     };
 }
 
+pub fn parseHexColor(hex: []const u8) ?[3]u8 {
+    if (hex.len != 7 or hex[0] != '#') return null;
+    const nibble = struct {
+        fn at(byte: u8) ?u8 {
+            return std.fmt.charToDigit(byte, 16) catch null;
+        }
+    }.at;
+    return .{
+        (nibble(hex[1]) orelse return null) << 4 | (nibble(hex[2]) orelse return null),
+        (nibble(hex[3]) orelse return null) << 4 | (nibble(hex[4]) orelse return null),
+        (nibble(hex[5]) orelse return null) << 4 | (nibble(hex[6]) orelse return null),
+    };
+}
+
 pub const Env = struct {
     data_home: ?[]const u8 = null,
     data_dirs: []const []const u8 = &.{},
@@ -212,6 +226,11 @@ test "tray icon colors follow the desktop theme" {
     try std.testing.expectEqualStrings("#2e3436", trayColors(.dark).background);
     try std.testing.expectEqualStrings("#2e3436", trayColors(.light).foreground);
     try std.testing.expectEqualStrings("#ffffff", trayColors(.light).background);
+}
+
+test "parse hex colors for tray icons" {
+    try std.testing.expectEqual([3]u8{ 0x2e, 0x34, 0x36 }, parseHexColor("#2e3436").?);
+    try std.testing.expect(parseHexColor("not-a-color") == null);
 }
 
 test "parse icon theme inheritance and directories" {
