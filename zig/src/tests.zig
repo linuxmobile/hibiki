@@ -16,4 +16,5 @@ test {
     _ = @import("input/keymap.zig");
     _ = @import("input/combo.zig");
     _ = @import("input/xkb.zig");
+    _ = @import("input/layout.zig");
 }
