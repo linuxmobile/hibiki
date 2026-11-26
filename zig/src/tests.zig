@@ -3,4 +3,5 @@
 test {
     _ = @import("compositor/mod.zig");
     _ = @import("compositor/hyprland.zig");
+    _ = @import("compositor/sway.zig");
 }
