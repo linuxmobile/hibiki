@@ -22,4 +22,5 @@ test {
     _ = @import("services/routing.zig");
     _ = @import("services/settings.zig");
     _ = @import("services/audio.zig");
+    _ = @import("services/portal.zig");
 }
