@@ -11,7 +11,7 @@ pub const help_text =
     \\    hibiki [OPTIONS]
     \\
     \\OPTIONS:
-    \\    -n, --no-ui             Skip the launcher and start in the configured mode
+    \\    -n, --no-ui             Skip the launcher and start in keystroke mode
     \\    -d, --daemon            Run in the background (detached, no UI)
     \\    -k, --keystroke-toggle  Switch to keystroke mode
     \\    -b, --bubble-toggle     Switch to bubble mode
@@ -52,6 +52,12 @@ pub const Parsed = struct {
         return self.actions[0..self.action_count];
     }
 };
+
+/// A launch with no explicit command opens the launcher; --no-ui suppresses it.
+pub fn showLauncherOnStart(parsed: Parsed) bool {
+    if (parsed.no_ui) return false;
+    return parsed.action_count == 0;
+}
 
 fn has(args: []const []const u8, first: []const u8, second: []const u8) bool {
     for (args) |arg| {
@@ -125,4 +131,13 @@ test "launcher quit and daemon flags" {
     try std.testing.expectEqual(@as(usize, 2), parsed.action_count);
     try std.testing.expectEqual(AppAction.show_launcher, parsed.actions[0]);
     try std.testing.expectEqual(AppAction.quit, parsed.actions[1]);
+}
+
+test "startup opens the launcher only without --no-ui or commands" {
+    try std.testing.expect(showLauncherOnStart(parse(&.{})));
+    try std.testing.expect(showLauncherOnStart(parse(&.{"--verbose"})));
+    try std.testing.expect(!showLauncherOnStart(parse(&.{"-n"})));
+    try std.testing.expect(!showLauncherOnStart(parse(&.{"--no-ui"})));
+    try std.testing.expect(!showLauncherOnStart(parse(&.{"--quit"})));
+    try std.testing.expect(!showLauncherOnStart(parse(&.{"--launcher"})));
 }

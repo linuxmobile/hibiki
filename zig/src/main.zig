@@ -73,6 +73,7 @@ fn syncExpired(ctx: ?*anyopaque) callconv(.c) void {
 fn windowClosed(ctx: *anyopaque, _: *nanoui.Window) void {
     const state: *AppState = @ptrCast(@alignCast(ctx));
     state.window = null;
+    state.syncOverlays(nowNs(state.io));
 }
 
 fn setWindowVisible(window: *nanoui.Window, visible: bool) void {
@@ -170,17 +171,18 @@ const AppState = struct {
     fn ensureWindow(self: *AppState) !void {
         if (self.window) |window| {
             window.show();
-            return;
+        } else {
+            const app = self.app orelse return error.NoApp;
+            self.window = try app.newWindow(.{
+                .title = "Hibiki",
+                .width = 900,
+                .height = 975,
+                .theme = windowTheme(&self.config),
+                .on_close = .{ .ctx = @ptrCast(self), .func = &windowClosed },
+                .content = .{ .view = .init(self, AppState.view) },
+            });
         }
-        const app = self.app orelse return error.NoApp;
-        self.window = try app.newWindow(.{
-            .title = "Hibiki",
-            .width = 900,
-            .height = 975,
-            .theme = windowTheme(&self.config),
-            .on_close = .{ .ctx = @ptrCast(self), .func = &windowClosed },
-            .content = .{ .view = .init(self, AppState.view) },
-        });
+        self.syncOverlays(nowNs(self.io));
     }
 
     fn ensureOverlayWindows(self: *AppState) !void {
@@ -273,10 +275,17 @@ const AppState = struct {
     fn onLauncherAction(ctx: *anyopaque, action: launcher.LauncherAction) void {
         const self: *AppState = @ptrCast(@alignCast(ctx));
         switch (action) {
-            .keystroke_mode => _ = self.mode.switchTo(.keystroke),
-            .bubble_mode => _ = self.mode.switchTo(.bubble),
+            .keystroke_mode => self.selectMode(.keystroke),
+            .bubble_mode => self.selectMode(.bubble),
             .settings => self.show_settings = true,
         }
+    }
+
+    fn selectMode(self: *AppState, mode: config.DisplayMode) void {
+        _ = self.mode.switchTo(mode);
+        self.show_settings = false;
+        if (self.window) |window| window.hide();
+        self.syncOverlays(nowNs(self.io));
     }
 
     fn trayMenu(self: *AppState) [9]nanoui.MenuItem {
@@ -329,9 +338,9 @@ const AppState = struct {
                 self.show_settings = false;
                 self.ensureWindow() catch {};
             },
-            .keystroke_mode => _ = self.mode.switchTo(.keystroke),
-            .bubble_mode => _ = self.mode.switchTo(.bubble),
-            .toggle_mode => _ = self.mode.toggle(),
+            .keystroke_mode => self.selectMode(.keystroke),
+            .bubble_mode => self.selectMode(.bubble),
+            .toggle_mode => self.selectMode(self.mode.toggle()),
             .toggle_sound => {
                 self.config.sound.enabled = !self.config.sound.enabled;
                 self.repository.save(&self.config) catch {};
@@ -427,11 +436,21 @@ const AppState = struct {
         self.syncOverlays(now_ns);
     }
 
+    fn launcherVisible(self: *AppState) bool {
+        const window = self.window orelse return false;
+        return window.isVisible();
+    }
+
     fn syncOverlays(self: *AppState, now_ns: u128) void {
         const keystroke_window = self.keystroke_window orelse return;
         const bubble_window = self.bubble_window orelse return;
         self.tracker.removeExpired(now_ns);
         self.bubbles.removeExpired(now_ns);
+        if (self.launcherVisible()) {
+            setWindowVisible(keystroke_window, false);
+            setWindowVisible(bubble_window, false);
+            return;
+        }
         const timeout = self.timeoutNs();
         const show_keys = self.mode.mode == .keystroke and self.config.show_visual and
             overlay.keystrokeVisible(self.tracker.displayed(), now_ns, timeout);
@@ -459,12 +478,13 @@ const AppState = struct {
         });
         switch (result) {
             .switch_mode => |target| {
-                _ = self.mode.switchTo(target);
+                self.selectMode(target);
                 self.router.resetHotkeyState();
             },
             .state_changed => {},
             .ignored => {},
             .dispatch => {
+                if (self.launcherVisible()) return;
                 if (self.mode.mode == .bubble) {
                     if (pressed) {
                         self.bubbles.processKey(&self.xkb, signal.code, signal.is_repeat, now_ns);
@@ -582,12 +602,12 @@ pub fn main(init: std.process.Init) !void {
 
     if (inbound) |service| service.setWaker(.{ .ctx = @ptrCast(&state), .wake = wakeMain });
     state.runtime.queue.setWaker(.{ .ctx = @ptrCast(&state), .wake = wakeMain });
-    if (!parsed.no_ui) {
-        try state.ensureOverlayWindows();
-        if (gtk_theme.accent()) |palette| {
-            state.gtk_shell = gtkColor(palette.background);
-            state.gtk_ink = gtkColor(palette.foreground);
-        }
+    try state.ensureOverlayWindows();
+    if (cli.showLauncherOnStart(parsed)) try state.ensureWindow();
+    if (gtk_theme.accent()) |palette| {
+        state.gtk_shell = gtkColor(palette.background);
+        state.gtk_ink = gtkColor(palette.foreground);
     }
+    if (parsed.action_count > 0) wakeMain(@ptrCast(&state));
     try app.run();
 }

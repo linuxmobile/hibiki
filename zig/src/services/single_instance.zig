@@ -196,13 +196,20 @@ fn onMessage(connection: ?*DBusConnection, raw_message: ?*DBusMessage, user_data
     }
 
     const parsed = cli.parse(args.items);
+    const show_launcher = cli.showLauncherOnStart(parsed);
+    if (show_launcher) {
+        service.queue.push(.show_launcher) catch {
+            sendReply(conn, message, "error");
+            return handled;
+        };
+    }
     for (parsed.actionSlice()) |action| {
         service.queue.push(action) catch {
             sendReply(conn, message, "error");
             return handled;
         };
     }
-    if (parsed.action_count > 0) service.notify();
+    if (show_launcher or parsed.action_count > 0) service.notify();
     sendReply(conn, message, null);
     return handled;
 }

@@ -6,7 +6,8 @@ needs a manual check on a Wayland session with a StatusNotifier host.
 | Area                  | Rust                                                     | Zig                                                            | Status                                    |
 | --------------------- | -------------------------------------------------------- | -------------------------------------------------------------- | ----------------------------------------- |
 | `--help`, `--version` | Print and exit before GTK                                | Print and exit before app setup                                | Match; version follows `build.zig.zon`    |
-| `--no-ui`             | Skip launcher, keep daemon alive                         | Skip initial window, keep GLib loop alive                      | Match                                     |
+| Default launch        | Show launcher on the primary instance                    | Show launcher on the primary instance                          | Match                                     |
+| `--no-ui`             | Skip launcher, start in configured mode                  | Skip launcher, run keystroke overlays with no launcher         | Intentional divergence: Zig forces keystroke |
 | `--daemon`            | Detach with `setsid`, no stdio                           | `fork` + `setsid`, stdio → `/dev/null`, re-exec with `--no-ui` | Match                                     |
 | Control flags         | GApplication option forwarding                           | libdbus `dev.linuxmobile.Hibiki.Command` forwarding            | Match at CLI level; wire protocol differs |
 | Single instance       | `dev.linuxmobile.hibiki` GApplication name               | Same bus name, custom object path                              | Match                                     |
@@ -27,7 +28,7 @@ needs a manual check on a Wayland session with a StatusNotifier host.
 - `zig build test`
 - `./zig-out/bin/hibiki --version`
 - `./zig-out/bin/hibiki --help`
-- `./zig-out/bin/hibiki` (GUI startup stays alive)
+- `./zig-out/bin/hibiki` (launcher opens, GUI startup stays alive)
 - `./zig-out/bin/hibiki --no-ui` with forwarded `--settings` and `--quit`
 
 ## Remaining cutover gate
