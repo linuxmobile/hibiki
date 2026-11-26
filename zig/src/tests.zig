@@ -6,4 +6,5 @@ test {
     _ = @import("compositor/sway.zig");
     _ = @import("compositor/socket.zig");
     _ = @import("compositor/niri.zig");
+    _ = @import("compositor/umbriel.zig");
 }
