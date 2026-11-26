@@ -362,6 +362,142 @@ pub fn parseToml(allocator: std.mem.Allocator, text: []const u8) !config.Keystro
     return result;
 }
 
+fn writeTomlString(writer: *std.Io.Writer, value: []const u8) !void {
+    try writer.writeByte('"');
+    for (value) |byte| {
+        switch (byte) {
+            '"' => try writer.writeAll("\\\""),
+            '\\' => try writer.writeAll("\\\\"),
+            '\n' => try writer.writeAll("\\n"),
+            '\r' => try writer.writeAll("\\r"),
+            '\t' => try writer.writeAll("\\t"),
+            else => try writer.writeByte(byte),
+        }
+    }
+    try writer.writeByte('"');
+}
+
+fn fieldString(writer: *std.Io.Writer, key: []const u8, value: []const u8) !void {
+    try writer.print("{s} = ", .{key});
+    try writeTomlString(writer, value);
+    try writer.writeByte('\n');
+}
+
+fn fieldOptionalString(
+    writer: *std.Io.Writer,
+    key: []const u8,
+    value: ?[]const u8,
+) !void {
+    if (value) |text| try fieldString(writer, key, text);
+}
+
+fn fieldBool(writer: *std.Io.Writer, key: []const u8, value: bool) !void {
+    try writer.print("{s} = {s}\n", .{ key, if (value) "true" else "false" });
+}
+
+fn fieldUsize(writer: *std.Io.Writer, key: []const u8, value: usize) !void {
+    try writer.print("{s} = {d}\n", .{ key, value });
+}
+
+fn fieldU64(writer: *std.Io.Writer, key: []const u8, value: u64) !void {
+    try writer.print("{s} = {d}\n", .{ key, value });
+}
+
+fn fieldI32(writer: *std.Io.Writer, key: []const u8, value: i32) !void {
+    try writer.print("{s} = {d}\n", .{ key, value });
+}
+
+fn fieldF64(writer: *std.Io.Writer, key: []const u8, value: f64) !void {
+    try writer.print("{s} = {d}\n", .{ key, value });
+}
+
+pub fn toToml(allocator: std.mem.Allocator, value: config.KeystrokeConfig) ![]u8 {
+    var output: std.Io.Writer.Allocating = .init(allocator);
+    errdefer output.deinit();
+    const writer = &output.writer;
+
+    try fieldString(writer, "display_mode", @tagName(value.display_mode));
+    try fieldString(writer, "position", @tagName(value.position));
+    try fieldU64(writer, "display_timeout_ms", value.display_timeout_ms);
+    try fieldUsize(writer, "max_keys", value.max_keys);
+    try fieldI32(writer, "margin", value.margin);
+    try fieldBool(writer, "show_modifiers", value.show_modifiers);
+    try fieldBool(writer, "separate_duplicate_keys", value.separate_duplicate_keys);
+    try fieldBool(writer, "combine_modifier_keys", value.combine_modifier_keys);
+    try fieldUsize(writer, "max_combo_keys", value.max_combo_keys);
+    try fieldBool(writer, "unify_words", value.unify_words);
+    try fieldUsize(writer, "max_word_length", value.max_word_length);
+    try fieldBool(writer, "backspace_edits_word", value.backspace_edits_word);
+    try fieldBool(writer, "all_keyboards", value.all_keyboards);
+    try fieldF64(writer, "font_scale", value.font_scale);
+    try fieldF64(writer, "opacity", value.opacity);
+    try fieldString(writer, "font_family", value.font_family);
+    try fieldF64(writer, "font_size", value.font_size);
+    try fieldString(writer, "keystroke_theme", value.keystroke_theme);
+    try fieldOptionalString(writer, "background", value.background);
+    try fieldOptionalString(writer, "foreground", value.foreground);
+    try fieldBool(writer, "keystroke_draggable", value.keystroke_draggable);
+    try fieldString(writer, "keystroke_hotkey", value.keystroke_hotkey);
+    try fieldString(writer, "pause_hotkey", value.pause_hotkey);
+    try fieldString(writer, "toggle_focus_hotkey", value.toggle_focus_hotkey);
+    try fieldString(writer, "toggle_mode_hotkey", value.toggle_mode_hotkey);
+    try fieldString(writer, "global_shortcuts", @tagName(value.global_shortcuts));
+    try fieldBool(writer, "auto_detect_layout", value.auto_detect_layout);
+    try fieldOptionalString(writer, "keyboard_layout", value.keyboard_layout);
+    try fieldBool(writer, "show_visual", value.show_visual);
+    try fieldF64(writer, "corner_radius", value.corner_radius);
+
+    try writer.writeAll("\n[bubble]\n");
+    try fieldString(writer, "font_family", value.bubble.font_family);
+    try fieldF64(writer, "font_size", value.bubble.font_size);
+    try fieldString(writer, "color", value.bubble.color);
+    try fieldOptionalString(writer, "background", value.bubble.background);
+    try fieldOptionalString(writer, "foreground", value.bubble.foreground);
+    try fieldString(writer, "position", @tagName(value.bubble.position));
+    try fieldBool(writer, "draggable", value.bubble.draggable);
+    try fieldString(writer, "hotkey", value.bubble.hotkey);
+    try fieldU64(writer, "timeout_ms", value.bubble.timeout_ms);
+    try fieldF64(writer, "opacity", value.bubble.opacity);
+    try fieldF64(writer, "corner_radius", value.bubble.corner_radius);
+
+    try writer.writeAll("\n[sound]\n");
+    try fieldBool(writer, "enabled", value.sound.enabled);
+    try writer.print("volume = {d}\n", .{value.sound.volume});
+    try fieldString(writer, "sound_pack", value.sound.sound_pack);
+    try fieldOptionalString(writer, "folder", value.sound.folder);
+
+    try writer.writeAll("\n[super_key_icon]\n");
+    try fieldString(writer, "mode", @tagName(value.super_key_icon.mode));
+    try fieldOptionalString(writer, "icon_name", value.super_key_icon.icon_name);
+    try fieldOptionalString(writer, "image_path", value.super_key_icon.image_path);
+
+    return try output.toOwnedSlice();
+}
+
+test "serialize and parse a full config" {
+    var original = try config.KeystrokeConfig.init(std.testing.allocator);
+    defer original.deinit(std.testing.allocator);
+    original.display_mode = .bubble;
+    original.max_keys = 9;
+    try config.replaceString(
+        std.testing.allocator,
+        &original.font_family,
+        "Monospace \"with\" quotes",
+    );
+
+    const text = try toToml(std.testing.allocator, original);
+    defer std.testing.allocator.free(text);
+    var restored = try parseToml(std.testing.allocator, text);
+    defer restored.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(config.DisplayMode.bubble, restored.display_mode);
+    try std.testing.expectEqual(@as(usize, 9), restored.max_keys);
+    try std.testing.expectEqualStrings(
+        "Monospace \"with\" quotes",
+        restored.font_family,
+    );
+}
+
 test "parse a full config file" {
     const text =
         \\display_mode = "bubble"

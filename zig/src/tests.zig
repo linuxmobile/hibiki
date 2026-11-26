@@ -20,4 +20,5 @@ test {
     _ = @import("input/evdev.zig");
     _ = @import("services/hotkey.zig");
     _ = @import("services/routing.zig");
+    _ = @import("services/settings.zig");
 }
