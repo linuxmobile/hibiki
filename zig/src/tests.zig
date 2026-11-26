@@ -15,4 +15,5 @@ test {
     _ = @import("domain/config_loader.zig");
     _ = @import("input/keymap.zig");
     _ = @import("input/combo.zig");
+    _ = @import("input/xkb.zig");
 }

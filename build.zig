@@ -21,6 +21,8 @@ pub fn build(b: *std.Build) void {
         .name = "hibiki",
         .root_module = root_module,
     });
+    exe.linkLibC();
+    exe.linkSystemLibrary("xkbcommon");
     b.installArtifact(exe);
 
     const run_artifact = b.addRunArtifact(exe);
@@ -35,6 +37,8 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     const unit_tests = b.addTest(.{ .root_module = test_module });
+    unit_tests.linkLibC();
+    unit_tests.linkSystemLibrary("xkbcommon");
     const run_unit_tests = b.addRunArtifact(unit_tests);
     const test_step = b.step("test", "Run Zig unit tests");
     test_step.dependOn(&run_unit_tests.step);
