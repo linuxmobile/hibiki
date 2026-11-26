@@ -5,4 +5,5 @@ test {
     _ = @import("compositor/hyprland.zig");
     _ = @import("compositor/sway.zig");
     _ = @import("compositor/socket.zig");
+    _ = @import("compositor/niri.zig");
 }
