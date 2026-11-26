@@ -57,10 +57,33 @@ fn listen(
     reader: *evdev.Reader,
     queue: *SharedQueue,
     stop: *std.atomic.Value(bool),
+    grab: *std.atomic.Value(bool),
+    grab_epoch: *std.atomic.Value(u32),
     allocator: std.mem.Allocator,
 ) void {
     var buffer: [64 * evdev.raw_event_size]u8 = undefined;
+    var is_grabbed = false;
+    var seen_epoch = grab_epoch.load(.acquire);
     while (!stop.load(.acquire)) {
+        const epoch = grab_epoch.load(.acquire);
+        const wanted = grab.load(.acquire);
+        const changed = epoch != seen_epoch;
+        if (!wanted and (changed or is_grabbed)) {
+            if (reader.setGrab(false)) {
+                is_grabbed = false;
+                seen_epoch = epoch;
+            } else |_| {}
+        } else if (wanted and (changed or !is_grabbed)) {
+            if (reader.keys.count == 0) {
+                if (reader.setGrab(true)) {
+                    is_grabbed = true;
+                    seen_epoch = epoch;
+                } else |_| {}
+            } else if (changed) {
+                seen_epoch = epoch;
+            }
+        }
+
         var descriptors = [_]std.posix.pollfd{.{
             .fd = reader.file.handle,
             .events = 1,
@@ -80,9 +103,19 @@ pub const Runtime = struct {
     allocator: std.mem.Allocator,
     queue: SharedQueue,
     stop: std.atomic.Value(bool) = .init(false),
+    grab: std.atomic.Value(bool) = .init(false),
+    grab_epoch: std.atomic.Value(u32) = .init(0),
     threads: std.ArrayList(std.Thread) = .empty,
     readers: std.ArrayList(evdev.Reader) = .empty,
     devices: []evdev.Device = &.{},
+
+    pub fn setGrabbed(self: *Runtime, grabbed: bool) void {
+        const was_grabbed = self.grab.swap(grabbed, .acq_rel);
+        if (was_grabbed != grabbed) _ = self.grab_epoch.fetchAdd(1, .acq_rel);
+        if (!grabbed) {
+            for (self.readers.items) |*reader| reader.setGrab(false) catch {};
+        }
+    }
 
     pub fn start(
         allocator: std.mem.Allocator,
@@ -121,7 +154,7 @@ pub const Runtime = struct {
             const thread = try std.Thread.spawn(
                 .{},
                 listen,
-                .{ reader, &runtime.queue, &runtime.stop, allocator },
+                .{ reader, &runtime.queue, &runtime.stop, &runtime.grab, &runtime.grab_epoch, allocator },
             );
             try runtime.threads.append(allocator, thread);
         }
@@ -133,11 +166,15 @@ pub const Runtime = struct {
     }
 
     pub fn deinit(self: *Runtime) void {
+        self.grab.store(false, .release);
         if (self.threads.items.len > 0) {
             self.stop.store(true, .release);
             for (self.threads.items) |thread| thread.join();
         }
-        for (self.readers.items) |*reader| reader.close();
+        for (self.readers.items) |*reader| {
+            reader.setGrab(false) catch {};
+            reader.close();
+        }
         for (self.devices) |device| {
             var owned = device;
             owned.deinit(self.allocator);
@@ -148,6 +185,22 @@ pub const Runtime = struct {
         if (self.devices.len > 0) self.allocator.free(self.devices);
     }
 };
+
+test "runtime exposes a shared grab request" {
+    var runtime = Runtime{
+        .allocator = std.testing.allocator,
+        .queue = .{ .allocator = std.testing.allocator },
+    };
+    defer runtime.queue.items.deinit(std.testing.allocator);
+    try std.testing.expect(!runtime.grab.load(.acquire));
+    try std.testing.expectEqual(@as(u32, 0), runtime.grab_epoch.load(.acquire));
+    runtime.setGrabbed(true);
+    try std.testing.expect(runtime.grab.load(.acquire));
+    try std.testing.expectEqual(@as(u32, 1), runtime.grab_epoch.load(.acquire));
+    runtime.setGrabbed(false);
+    try std.testing.expect(!runtime.grab.load(.acquire));
+    try std.testing.expectEqual(@as(u32, 2), runtime.grab_epoch.load(.acquire));
+}
 
 test "shared queue transfers signals between threads" {
     var queue = SharedQueue{ .allocator = std.testing.allocator };

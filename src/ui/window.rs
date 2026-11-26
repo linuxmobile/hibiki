@@ -65,6 +65,17 @@ fn sanitize_rgb_body(body: &str, expected: usize) -> Option<()> {
     Some(())
 }
 
+fn bubble_radius_css(position: Position, radius: f64) -> String {
+    let r = format!("{radius:.1}px");
+    match position {
+        Position::TopLeft => format!("0px {r} {r} {r}"),
+        Position::TopRight => format!("{r} 0px {r} {r}"),
+        Position::BottomLeft => format!("{r} {r} {r} 0px"),
+        Position::BottomRight => format!("{r} {r} 0px {r}"),
+        _ => r,
+    }
+}
+
 fn generate_overlay_css(config: &Config) -> String {
     let safe_ks_family = escape_css_string(&config.font_family);
     let safe_bubble_family = escape_css_string(&config.bubble.font_family);
@@ -108,26 +119,7 @@ fn generate_overlay_css(config: &Config) -> String {
     let ks_radius_px = config.corner_radius * 30.0;
     let ks_radius_str = format!("{:.1}px", ks_radius_px);
 
-    let b_radius_px = config.bubble.corner_radius * 50.0;
-    let b_radius_str = match config.bubble.position {
-        Position::TopLeft => format!(
-            "0px {:.1}px {:.1}px {:.1}px",
-            b_radius_px, b_radius_px, b_radius_px
-        ),
-        Position::TopRight => format!(
-            "{:.1}px 0px {:.1}px {:.1}px",
-            b_radius_px, b_radius_px, b_radius_px
-        ),
-        Position::BottomRight => format!(
-            "{:.1}px {:.1}px 0px {:.1}px",
-            b_radius_px, b_radius_px, b_radius_px
-        ),
-        Position::BottomLeft => format!(
-            "{:.1}px {:.1}px {:.1}px 0px",
-            b_radius_px, b_radius_px, b_radius_px
-        ),
-        _ => format!("{:.1}px", b_radius_px),
-    };
+    let b_radius_str = bubble_radius_css(config.bubble.position, config.bubble.corner_radius * 50.0);
 
     let overlay = format!(
         include_str!("../../style/overlay.css"),
@@ -299,6 +291,27 @@ mod tests {
         assert!(sanitize_color("rgb(1, 2)").is_none());
         assert!(sanitize_color("rgb(1, 2, 3, 4)").is_none());
         assert!(sanitize_color("rgb(a, b, c)").is_none());
+    }
+
+    #[test]
+    fn test_bubble_radius_css_squares_the_anchored_corner() {
+        assert_eq!(
+            bubble_radius_css(Position::TopLeft, 20.0),
+            "0px 20.0px 20.0px 20.0px"
+        );
+        assert_eq!(
+            bubble_radius_css(Position::TopRight, 20.0),
+            "20.0px 0px 20.0px 20.0px"
+        );
+        assert_eq!(
+            bubble_radius_css(Position::BottomLeft, 20.0),
+            "20.0px 20.0px 20.0px 0px"
+        );
+        assert_eq!(
+            bubble_radius_css(Position::BottomRight, 20.0),
+            "20.0px 20.0px 0px 20.0px"
+        );
+        assert_eq!(bubble_radius_css(Position::Center, 20.0), "20.0px");
     }
 
     #[test]

@@ -26,6 +26,34 @@ pub fn placementFor(position: config.Position) Placement {
     };
 }
 
+pub const Corner = enum { top_left, top_right, bottom_right, bottom_left };
+
+/// The square tail sits at the corner the bubble is anchored to.
+pub fn squareCorner(position: config.Position) ?Corner {
+    return switch (position) {
+        .top_left => .top_left,
+        .top_right => .top_right,
+        .bottom_left => .bottom_left,
+        .bottom_right => .bottom_right,
+        else => null,
+    };
+}
+
+test "corner bubbles square the corner facing the screen edge" {
+    try std.testing.expectEqual(Corner.top_left, squareCorner(.top_left).?);
+    try std.testing.expectEqual(Corner.top_right, squareCorner(.top_right).?);
+    try std.testing.expectEqual(Corner.bottom_left, squareCorner(.bottom_left).?);
+    try std.testing.expectEqual(Corner.bottom_right, squareCorner(.bottom_right).?);
+}
+
+test "edge and centre placements keep every corner rounded" {
+    try std.testing.expect(squareCorner(.top_center) == null);
+    try std.testing.expect(squareCorner(.middle_left) == null);
+    try std.testing.expect(squareCorner(.center) == null);
+    try std.testing.expect(squareCorner(.middle_right) == null);
+    try std.testing.expect(squareCorner(.bottom_center) == null);
+}
+
 pub fn comboLabel(
     allocator: std.mem.Allocator,
     tracker: *const combo.Tracker,

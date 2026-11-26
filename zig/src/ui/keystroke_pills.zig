@@ -22,6 +22,7 @@ pub const Options = struct {
     super_icon: config.SuperKeyIconConfig = .{},
     io: ?std.Io = null,
     font_family: []const u8 = "",
+    corner_radius: f64 = 0.36,
 };
 
 fn keyToken(allocator: std.mem.Allocator, code: u16) ![]u8 {
@@ -235,6 +236,35 @@ pub fn renderKeystrokes(
     }
 }
 
+fn drawBubbleBody(
+    c: *ui.Context,
+    p: Palette,
+    bubble: bubble_model.ChatBubble,
+    radius: f32,
+) void {
+    var style = pillStyle(p.shell);
+    style.height = .{ .px = 44 };
+    style.radius = radius;
+    style.direction = .row;
+    style.padding = .{};
+    style.gap = 0;
+    style.justify = .center;
+    style.align_items = .center;
+    _ = c.open(style, null);
+    defer c.end();
+
+    var text_style = pillStyle(p.shell);
+    text_style.background = null;
+    text_style.shadow = null;
+    text_style.radius = 0;
+    text_style.height = .fill;
+    text_style.align_items = .center;
+    text_style.justify = .center;
+    ui.row(c, text_style);
+    defer ui.end(c);
+    ui.text(c, bubble.textSlice(), .{ .size = 19, .weight = .semibold, .color = p.ink });
+}
+
 pub fn renderBubbles(
     c: *ui.Context,
     allocator: std.mem.Allocator,
@@ -261,13 +291,50 @@ pub fn renderBubbles(
     defer ui.end(c);
 
     const p = palette(options);
+    const corner = bubble_model.squareCorner(options.position);
+    const radius = @min(
+        @as(f32, @floatCast(std.math.clamp(options.corner_radius, 0, 1) * 50.0)),
+        22.0,
+    );
     for (entries) |bubble| {
-        var style = pillStyle(p.shell);
-        style.height = .{ .px = 44 };
-        style.radius = 22;
-        ui.row(c, style);
-        defer ui.end(c);
-        ui.text(c, bubble.textSlice(), .{ .size = 19, .weight = .semibold, .color = p.ink });
+        const has_patch = corner != null and radius > 0;
+        if (!has_patch) {
+            drawBubbleBody(c, p, bubble, radius);
+            continue;
+        }
+
+        const anchored_left = switch (corner.?) {
+            .top_left, .bottom_left => true,
+            .top_right, .bottom_right => false,
+        };
+        const anchored_top = switch (corner.?) {
+            .top_left, .top_right => true,
+            .bottom_left, .bottom_right => false,
+        };
+        var wrapper = ui.Style{
+            .direction = .row,
+            .width = .auto,
+            .height = .auto,
+            .padding = .{},
+            .gap = 0,
+            .align_items = if (anchored_top) .start else .end,
+            .justify = .start,
+        };
+        wrapper.offset = .{ .x = if (anchored_left) -radius else radius };
+        _ = c.open(wrapper, null);
+        defer c.end();
+
+        const patch = ui.Style{
+            .width = .{ .px = radius },
+            .height = .{ .px = radius },
+            .background = p.shell,
+            .radius = 0,
+            .layer = 1,
+            .offset = .{ .x = if (anchored_left) radius else -radius },
+        };
+        if (anchored_left) _ = c.leaf(patch, .none, null);
+        drawBubbleBody(c, p, bubble, radius);
+        if (!anchored_left) _ = c.leaf(patch, .none, null);
     }
 }
 

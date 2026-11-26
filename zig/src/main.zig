@@ -23,6 +23,70 @@ const cli = @import("cli.zig");
 const daemon = @import("daemon.zig");
 const theme_mod = @import("ui/icons.zig");
 
+const feedback_duration_ns: u128 = 1500 * std.time.ns_per_ms;
+
+fn findMandara(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    environ: *const std.process.Environ.Map,
+) !?[:0]u8 {
+    const path_value = environ.get("PATH") orelse return null;
+    var components = std.mem.splitScalar(u8, path_value, ':');
+    while (components.next()) |directory| {
+        if (directory.len == 0) continue;
+        const candidate = try std.fs.path.join(allocator, &.{ directory, "mandara" });
+        defer allocator.free(candidate);
+        std.Io.Dir.cwd().access(io, candidate, .{}) catch continue;
+        return try allocator.dupeSentinel(u8, candidate, 0);
+    }
+    return null;
+}
+
+fn notifyViaMandara(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    environ: *const std.process.Environ.Map,
+    text: []const u8,
+) bool {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    const executable = (findMandara(io, scratch, environ) catch return false) orelse return false;
+
+    const parts = [_][]const u8{ "mandara", "msg", "osd", "show", "Hibiki", text };
+    var argv: [parts.len + 1]?[*:0]const u8 = undefined;
+    for (parts, 0..) |part, index| {
+        argv[index] = (scratch.dupeSentinel(u8, part, 0) catch return false).ptr;
+    }
+    argv[parts.len] = null;
+
+    const env_block = environ.createPosixBlock(scratch, .{}) catch return false;
+    const pid_result = std.os.linux.fork();
+    switch (std.posix.errno(pid_result)) {
+        .SUCCESS => {},
+        else => return false,
+    }
+    const child_pid: std.os.linux.pid_t = @intCast(pid_result);
+    if (child_pid == 0) {
+        const null_fd_result = std.os.linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
+        if (std.posix.errno(null_fd_result) == .SUCCESS) {
+            const null_fd: std.posix.fd_t = @intCast(null_fd_result);
+            _ = std.os.linux.dup2(null_fd, 0);
+            _ = std.os.linux.dup2(null_fd, 1);
+            _ = std.os.linux.dup2(null_fd, 2);
+            if (null_fd > 2) _ = std.os.linux.close(null_fd);
+        }
+        _ = std.os.linux.execve(executable.ptr, @ptrCast(&argv), env_block.slice.ptr);
+        std.os.linux.exit_group(127);
+    }
+
+    var wait_status: i32 = 0;
+    _ = std.os.linux.waitpid(child_pid, &wait_status, 0);
+    const status: u32 = @bitCast(wait_status);
+    if (std.posix.W.IFEXITED(status)) return std.posix.W.EXITSTATUS(status) == 0;
+    return false;
+}
+
 fn configDirectory(allocator: std.mem.Allocator) ![]u8 {
     if (std.c.getenv("XDG_CONFIG_HOME")) |base| {
         return std.fs.path.join(allocator, &.{ std.mem.span(base), "hibiki" });
@@ -70,6 +134,14 @@ fn syncExpired(ctx: ?*anyopaque) callconv(.c) void {
     state.syncOverlays(nowNs(state.io));
 }
 
+fn syncFeedbackExpired(ctx: ?*anyopaque) callconv(.c) void {
+    const state: *AppState = @ptrCast(@alignCast(ctx orelse return));
+    const now_ns = nowNs(state.io);
+    if (now_ns < state.feedback_until_ns) return;
+    state.feedback_text = null;
+    state.syncOverlays(now_ns);
+}
+
 fn windowClosed(ctx: *anyopaque, _: *nanoui.Window) void {
     const state: *AppState = @ptrCast(@alignCast(ctx));
     state.window = null;
@@ -88,6 +160,7 @@ fn requestWindowFrame(window: *nanoui.Window) void {
 const AppState = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ: *const std.process.Environ.Map,
     config: config.KeystrokeConfig,
     repository: settings_service.Repository,
     runtime: *app_runtime.Runtime,
@@ -105,14 +178,18 @@ const AppState = struct {
     window: ?*nanoui.Window = null,
     keystroke_window: ?*nanoui.Window = null,
     bubble_window: ?*nanoui.Window = null,
+    feedback_window: ?*nanoui.Window = null,
     keystroke_geometry: overlay.Geometry = .{},
     bubble_geometry: overlay.Geometry = .{},
     gtk_shell: ?ui.Color = null,
     gtk_ink: ?ui.Color = null,
     tray: ?*nanoui.Tray = null,
+    tray_menu_paused: ?bool = null,
     service: ?*single_instance.Service = null,
     paused: bool = false,
     theme: theme_mod.Theme = .dark,
+    feedback_text: ?[]const u8 = null,
+    feedback_until_ns: u128 = 0,
 
     fn init(
         allocator: std.mem.Allocator,
@@ -146,6 +223,7 @@ const AppState = struct {
         return .{
             .allocator = allocator,
             .io = io,
+            .environ = environ,
             .config = value,
             .repository = repository,
             .runtime = runtime,
@@ -251,6 +329,37 @@ const AppState = struct {
                 .content = .{ .view = .init(self, AppState.bubbleView) },
             });
         }
+        if (self.feedback_window == null) {
+            const geometry = overlay.Geometry.fromPosition(.bottom_center, 24);
+            self.feedback_window = try app.newWindow(.{
+                .title = "Hibiki Feedback",
+                .width = 560,
+                .height = 80,
+                .min_width = 1,
+                .min_height = 1,
+                .decorations = false,
+                .resizable = false,
+                .transparent = true,
+                .visible = false,
+                .theme = windowTheme(&self.config),
+                .skip_taskbar = true,
+                .layer_shell = .{
+                    .layer = .overlay,
+                    .namespace = "hibiki-osd",
+                    .keyboard = .none,
+                    .anchor_top = geometry.anchor_top,
+                    .anchor_right = geometry.anchor_right,
+                    .anchor_bottom = geometry.anchor_bottom,
+                    .anchor_left = geometry.anchor_left,
+                    .margin_top = geometry.margin_top,
+                    .margin_right = geometry.margin_right,
+                    .margin_bottom = geometry.margin_bottom,
+                    .margin_left = geometry.margin_left,
+                    .exclusive_zone = 0,
+                },
+                .content = .{ .view = .init(self, AppState.feedbackView) },
+            });
+        }
     }
 
     fn reloadOverlays(self: *AppState) !void {
@@ -281,10 +390,28 @@ const AppState = struct {
         }
     }
 
+    fn showFeedback(self: *AppState, text: []const u8, now_ns: u128) void {
+        if (notifyViaMandara(self.io, self.allocator, self.environ, text)) {
+            self.feedback_text = null;
+            return;
+        }
+        self.feedback_text = text;
+        self.feedback_until_ns = now_ns + feedback_duration_ns;
+        nanoui.App.after(1500, @ptrCast(self), syncFeedbackExpired);
+    }
+
     fn selectMode(self: *AppState, mode: config.DisplayMode) void {
-        _ = self.mode.switchTo(mode);
+        const changed = self.mode.switchTo(mode);
         self.show_settings = false;
         if (self.window) |window| window.hide();
+        if (changed) {
+            self.syncOverlays(nowNs(self.io));
+            self.showFeedback(
+                if (mode == .keystroke) "Keystroke Mode" else "Bubble Mode",
+                nowNs(self.io),
+            );
+            return;
+        }
         self.syncOverlays(nowNs(self.io));
     }
 
@@ -321,8 +448,12 @@ const AppState = struct {
         const pixels = tray_mod.iconPixels(self.allocator, self.theme) catch return;
         defer self.allocator.free(pixels);
         icon.setImage(pixels, tray_mod.icon_size, tray_mod.icon_size, 1.0, false);
-        const menu = self.trayMenu();
-        icon.updateMenu(&menu) catch {};
+        const menu_is_current = if (self.tray_menu_paused) |value| value == self.paused else false;
+        if (!menu_is_current) {
+            const menu = self.trayMenu();
+            icon.updateMenu(&menu) catch {};
+            self.tray_menu_paused = self.paused;
+        }
     }
 
     fn drainActions(self: *AppState) void {
@@ -356,9 +487,14 @@ const AppState = struct {
             },
             .toggle_pause => {
                 self.paused = self.router.toggleCapture() == .paused;
+                self.updateInputGrab();
+                self.showFeedback(if (self.paused) "Paused" else "Resumed", nowNs(self.io));
                 self.refreshTray();
             },
-            .quit => if (self.app) |app| app.quit(),
+            .quit => {
+                self.runtime.setGrabbed(false);
+                if (self.app) |app| app.quit();
+            },
         }
     }
 
@@ -420,7 +556,29 @@ const AppState = struct {
             .opacity = self.config.bubble.opacity,
             .shell_override = if (self.config.bubble.background == null) self.gtk_shell else null,
             .ink_override = if (self.config.bubble.foreground == null) self.gtk_ink else null,
+            .corner_radius = self.config.bubble.corner_radius,
         });
+    }
+
+    fn feedbackView(self: *AppState, c: *ui.Context) void {
+        const text = self.feedback_text orelse return;
+        c.frameIn(0.05);
+        ui.column(c, .{
+            .width = .fill,
+            .height = .fill,
+            .align_items = .center,
+            .justify = .center,
+        });
+        defer ui.end(c);
+        ui.row(c, .{
+            .background = ui.Color.hex(0x000000).alpha(0.85),
+            .radius = 24,
+            .padding = .{ .top = 12, .right = 24, .bottom = 12, .left = 24 },
+            .align_items = .center,
+            .justify = .center,
+        });
+        defer ui.end(c);
+        ui.text(c, text, .{ .size = 20, .weight = .bold, .color = ui.Color.white });
     }
 
     fn timeoutNs(self: *const AppState) u128 {
@@ -441,25 +599,44 @@ const AppState = struct {
         return window.isVisible();
     }
 
+    fn updateInputGrab(self: *AppState) void {
+        self.runtime.setGrabbed(
+            self.mode.mode == .bubble and
+                self.router.capture == .active and
+                self.router.focus == .focused and
+                !self.launcherVisible(),
+        );
+    }
+
     fn syncOverlays(self: *AppState, now_ns: u128) void {
+        self.updateInputGrab();
+        if (self.feedback_text != null and now_ns >= self.feedback_until_ns) {
+            self.feedback_text = null;
+        }
+        const show_feedback = self.feedback_text != null;
         const keystroke_window = self.keystroke_window orelse return;
         const bubble_window = self.bubble_window orelse return;
+        const feedback_window = self.feedback_window orelse return;
         self.tracker.removeExpired(now_ns);
         self.bubbles.removeExpired(now_ns);
         if (self.launcherVisible()) {
             setWindowVisible(keystroke_window, false);
             setWindowVisible(bubble_window, false);
+            setWindowVisible(feedback_window, false);
             return;
         }
         const timeout = self.timeoutNs();
         const show_keys = self.mode.mode == .keystroke and self.config.show_visual and
             overlay.keystrokeVisible(self.tracker.displayed(), now_ns, timeout);
-        const show_bubbles = self.mode.mode == .bubble and self.config.show_visual and
+        const show_bubbles = self.mode.mode == .bubble and
+            self.config.show_visual and
             overlay.bubbleVisible(self.bubbles.entries(), now_ns, timeout);
         setWindowVisible(keystroke_window, show_keys);
         setWindowVisible(bubble_window, show_bubbles);
+        setWindowVisible(feedback_window, show_feedback);
         if (show_keys) requestWindowFrame(keystroke_window);
         if (show_bubbles) requestWindowFrame(bubble_window);
+        if (show_feedback) requestWindowFrame(feedback_window);
     }
 
     fn processSignal(self: *AppState, signal: evdev.KeySignal, now_ns: u128) void {
@@ -470,21 +647,42 @@ const AppState = struct {
             self.xkb.updateKey(signal.code, false);
         }
 
+        const previous_capture = self.router.capture;
         const result = self.router.process(.{
             .code = signal.code,
             .pressed = pressed,
             .enable_focus_toggle = self.config.toggle_focus_hotkey.len > 0,
             .mode = self.mode.mode,
         });
+        if (signal.is_repeat) {
+            const is_hotkey = switch (result) {
+                .switch_mode, .state_changed => true,
+                else => false,
+            };
+            if (is_hotkey) return;
+        }
         switch (result) {
             .switch_mode => |target| {
                 self.selectMode(target);
                 self.router.resetHotkeyState();
             },
-            .state_changed => {},
+            .state_changed => {
+                self.paused = self.router.capture == .paused;
+                const text: []const u8 =
+                    if (previous_capture == .paused and self.router.capture == .active)
+                        "Resumed"
+                    else switch (self.router.capture) {
+                        .paused => "Paused",
+                        .active => if (self.router.focus == .focused) "Focused" else "Unfocused",
+                    };
+                self.updateInputGrab();
+                self.showFeedback(text, now_ns);
+                self.refreshTray();
+            },
             .ignored => {},
             .dispatch => {
                 if (self.launcherVisible()) return;
+                if (self.router.capture != .active or self.router.focus != .focused) return;
                 if (self.mode.mode == .bubble) {
                     if (pressed) {
                         self.bubbles.processKey(&self.xkb, signal.code, signal.is_repeat, now_ns);
@@ -567,15 +765,14 @@ pub fn main(init: std.process.Init) !void {
     state.app = app;
     defer app.destroy();
     const symbol_ranges = &[_][2]u21{ .{ 0xe000, 0xf8ff }, .{ 0xf0000, 0xffffd } };
-    if (std.Io.Dir.cwd().readFileAlloc(init.io, "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf", init.gpa, .limited(16 * 1024 * 1024)) catch null) |font_bytes| {
-        defer init.gpa.free(font_bytes);
-        ui.registerFontFace(init.gpa, .{
+    if (std.Io.Dir.cwd().readFileAlloc(init.io, "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf", scratch, .limited(16 * 1024 * 1024)) catch null) |font_bytes| {
+        ui.registerFontFace(scratch, .{
             .family = "HibikiSymbols",
             .bytes = font_bytes,
             .ranges = symbol_ranges,
         }) catch {};
     } else {
-        ui.registerFontFace(init.gpa, .{
+        ui.registerFontFace(scratch, .{
             .family = "HibikiSymbols",
             .local = "JetBrainsMono Nerd Font",
             .ranges = symbol_ranges,
@@ -598,6 +795,7 @@ pub fn main(init: std.process.Init) !void {
         .menu = &menu,
         .on_click = .{ .ctx = @ptrCast(&state), .func = &AppState.onTrayIconClick },
     }) catch null;
+    if (state.tray != null) state.tray_menu_paused = false;
     state.refreshTray();
 
     if (inbound) |service| service.setWaker(.{ .ctx = @ptrCast(&state), .wake = wakeMain });

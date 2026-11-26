@@ -210,7 +210,17 @@ fn eviocgbit(event_type: u8, len: usize) u32 {
     return ioctlRequest(2, 0x20 + event_type, len);
 }
 
-const eviocgrab: u32 = (1 << 30) | (@as(u32, 'E') << 8) | 0x90;
+const eviocgrab = ioctlRequest(1, 0x90, @sizeOf(c_int));
+
+fn grabArg(grabbed: bool) usize {
+    return if (grabbed) 1 else 0;
+}
+
+test "EVIOCGRAB encodes an int-sized write" {
+    try std.testing.expectEqual(@as(u32, 0x40044590), eviocgrab);
+    try std.testing.expectEqual(@as(usize, 1), grabArg(true));
+    try std.testing.expectEqual(@as(usize, 0), grabArg(false));
+}
 
 fn ioctlCall(fd: linux.fd_t, request: u32, arg: usize) !void {
     const result = linux.ioctl(fd, request, arg);
@@ -305,8 +315,7 @@ pub const Reader = struct {
     }
 
     pub fn setGrab(self: *Reader, grabbed: bool) !void {
-        var value: c_int = if (grabbed) 1 else 0;
-        try ioctlCall(self.file.handle, eviocgrab, @intFromPtr(&value));
+        try ioctlCall(self.file.handle, eviocgrab, grabArg(grabbed));
     }
 
     pub fn readSignals(
@@ -331,8 +340,9 @@ pub const Reader = struct {
 
         if (!activity) return;
         var key_state: [event_bits_len]u8 = @splat(0);
-        try ioctlCall(self.file.handle, eviocgkey(key_state.len), @intFromPtr(&key_state));
-        try self.keys.reconcileStuck(&key_state, allocator, out);
+        if (ioctlCall(self.file.handle, eviocgkey(key_state.len), @intFromPtr(&key_state))) |_| {
+            self.keys.reconcileStuck(&key_state, allocator, out) catch {};
+        } else |_| {}
     }
 };
 
