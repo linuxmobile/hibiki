@@ -21,4 +21,5 @@ test {
     _ = @import("services/hotkey.zig");
     _ = @import("services/routing.zig");
     _ = @import("services/settings.zig");
+    _ = @import("services/audio.zig");
 }

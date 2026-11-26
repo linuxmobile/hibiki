@@ -23,6 +23,9 @@ pub fn build(b: *std.Build) void {
     });
     exe.linkLibC();
     exe.linkSystemLibrary("xkbcommon");
+    exe.linkSystemLibrary("vorbisfile");
+    exe.linkSystemLibrary("vorbis");
+    exe.linkSystemLibrary("ogg");
     b.installArtifact(exe);
 
     const run_artifact = b.addRunArtifact(exe);
@@ -39,6 +42,9 @@ pub fn build(b: *std.Build) void {
     const unit_tests = b.addTest(.{ .root_module = test_module });
     unit_tests.linkLibC();
     unit_tests.linkSystemLibrary("xkbcommon");
+    unit_tests.linkSystemLibrary("vorbisfile");
+    unit_tests.linkSystemLibrary("vorbis");
+    unit_tests.linkSystemLibrary("ogg");
     const run_unit_tests = b.addRunArtifact(unit_tests);
     const test_step = b.step("test", "Run Zig unit tests");
     test_step.dependOn(&run_unit_tests.step);
