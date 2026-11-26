@@ -30,4 +30,5 @@ test {
     _ = @import("ui/settings_model.zig");
     _ = @import("ui/offscreen_tests.zig");
     _ = @import("app_runtime.zig");
+    _ = @import("services/tray.zig");
 }
