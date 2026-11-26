@@ -100,10 +100,18 @@ fn themeFrom(cfg: *const config.KeystrokeConfig) theme_mod.Theme {
     return .dark;
 }
 
+fn fontFamily(raw: []const u8) []const u8 {
+    if (std.mem.eql(u8, raw, "Sans")) return "Noto Sans";
+    if (std.mem.eql(u8, raw, "Serif")) return "Noto Serif";
+    if (std.mem.eql(u8, raw, "Monospace")) return "Noto Sans Mono";
+    return raw;
+}
+
 fn windowTheme(cfg: *const config.KeystrokeConfig) ui.Theme {
     var theme = if (themeFrom(cfg) == .dark) ui.Theme.dark_theme else ui.Theme.light;
-    theme.font = cfg.font_family;
-    theme.mono_font = cfg.font_family;
+    const family = fontFamily(cfg.font_family);
+    theme.font = family;
+    theme.mono_font = family;
     return theme;
 }
 
@@ -145,6 +153,7 @@ fn syncFeedbackExpired(ctx: ?*anyopaque) callconv(.c) void {
 fn windowClosed(ctx: *anyopaque, _: *nanoui.Window) void {
     const state: *AppState = @ptrCast(@alignCast(ctx));
     state.window = null;
+    if (state.show_settings) state.commitSettings();
     state.syncOverlays(nowNs(state.io));
 }
 
@@ -386,7 +395,11 @@ const AppState = struct {
         switch (action) {
             .keystroke_mode => self.selectMode(.keystroke),
             .bubble_mode => self.selectMode(.bubble),
-            .settings => self.show_settings = true,
+            .settings => {
+                self.show_settings = true;
+                self.updateInputGrab();
+                self.syncOverlays(nowNs(self.io));
+            },
         }
     }
 
@@ -484,6 +497,8 @@ const AppState = struct {
             .open_settings => {
                 self.show_settings = true;
                 self.ensureWindow() catch {};
+                self.updateInputGrab();
+                self.syncOverlays(nowNs(self.io));
             },
             .toggle_pause => {
                 self.paused = self.router.toggleCapture() == .paused;
@@ -537,7 +552,9 @@ const AppState = struct {
             .ink_override = if (self.config.foreground == null) self.gtk_ink else null,
             .super_icon = self.config.super_key_icon,
             .io = self.io,
-            .font_family = self.config.font_family,
+            .font_family = fontFamily(self.config.font_family),
+            .font_size = self.config.font_size,
+            .corner_radius = self.config.corner_radius,
         });
     }
 
@@ -556,6 +573,8 @@ const AppState = struct {
             .opacity = self.config.bubble.opacity,
             .shell_override = if (self.config.bubble.background == null) self.gtk_shell else null,
             .ink_override = if (self.config.bubble.foreground == null) self.gtk_ink else null,
+            .font_family = fontFamily(self.config.bubble.font_family),
+            .font_size = self.config.bubble.font_size,
             .corner_radius = self.config.bubble.corner_radius,
         });
     }
@@ -595,6 +614,7 @@ const AppState = struct {
     }
 
     fn launcherVisible(self: *AppState) bool {
+        if (self.show_settings) return false;
         const window = self.window orelse return false;
         return window.isVisible();
     }
@@ -604,6 +624,7 @@ const AppState = struct {
             self.mode.mode == .bubble and
                 self.router.capture == .active and
                 self.router.focus == .focused and
+                !self.show_settings and
                 !self.launcherVisible(),
         );
     }
@@ -694,6 +715,7 @@ const AppState = struct {
                         .code = signal.code,
                         .is_repeat = signal.is_repeat,
                         .now_ns = now_ns,
+                        .char = if (!signal.is_repeat) self.xkb.keyChar(signal.code) else null,
                     });
                 } else {
                     self.tracker.releaseKey(.{ .code = signal.code, .now_ns = now_ns });
@@ -702,12 +724,11 @@ const AppState = struct {
         }
     }
 
-    fn renderSettings(self: *AppState, c: *ui.Context) void {
-        self.settings_view.render(c, self.allocator, &self.config);
-        if (!self.settings_view.close_requested) return;
-        self.settings_view.close_requested = false;
-        self.show_settings = false;
+    fn saveConfig(self: *AppState) void {
         self.repository.save(&self.config) catch {};
+    }
+
+    fn applyConfig(self: *AppState) void {
         self.router.updateConfig(.{
             .capture = self.config.keystroke_hotkey,
             .focus = self.config.bubble.hotkey,
@@ -715,9 +736,45 @@ const AppState = struct {
             .toggle_focus = self.config.toggle_focus_hotkey,
             .toggle_mode = self.config.toggle_mode_hotkey,
         });
+        self.tracker.updateOptions(.{
+            .separate_duplicate_keys = self.config.separate_duplicate_keys,
+            .combine_modifier_keys = self.config.combine_modifier_keys,
+            .max_combo_keys = self.config.max_combo_keys,
+            .max_keys = self.config.max_keys,
+            .display_timeout_ns = @as(u128, self.config.display_timeout_ms) * std.time.ns_per_ms,
+            .unify_words = self.config.unify_words,
+            .max_word_length = @min(self.config.max_word_length, combo.max_word_chars),
+            .backspace_edits_word = self.config.backspace_edits_word,
+        });
+        self.bubbles.display_timeout_ns =
+            @as(u128, self.config.bubble.timeout_ms) * std.time.ns_per_ms;
+        const theme = windowTheme(&self.config);
+        if (self.window) |window| window.theme = theme;
+        if (self.keystroke_window) |window| window.theme = theme;
+        if (self.bubble_window) |window| window.theme = theme;
+        if (self.feedback_window) |window| window.theme = theme;
         self.refreshTray();
         self.reloadOverlays() catch {};
+        self.updateInputGrab();
+    }
+
+    fn commitSettings(self: *AppState) void {
+        self.settings_view.close_requested = false;
+        self.show_settings = false;
+        self.saveConfig();
+        self.applyConfig();
         if (self.window) |window| window.hide();
+    }
+
+    fn renderSettings(self: *AppState, c: *ui.Context) void {
+        self.settings_view.render(c, self.allocator, &self.config);
+        if (self.settings_view.close_requested) {
+            self.commitSettings();
+            return;
+        }
+        if (!c.changed) return;
+        self.saveConfig();
+        self.applyConfig();
     }
 };
 
@@ -800,6 +857,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (inbound) |service| service.setWaker(.{ .ctx = @ptrCast(&state), .wake = wakeMain });
     state.runtime.queue.setWaker(.{ .ctx = @ptrCast(&state), .wake = wakeMain });
+    state.applyConfig();
     try state.ensureOverlayWindows();
     if (cli.showLauncherOnStart(parsed)) try state.ensureWindow();
     if (gtk_theme.accent()) |palette| {
