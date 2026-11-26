@@ -22,6 +22,7 @@ pub const Options = struct {
     super_icon: config.SuperKeyIconConfig = .{},
     io: ?std.Io = null,
     font_family: []const u8 = "",
+    font_size: f64 = 1.2,
     corner_radius: f64 = 0.36,
 };
 
@@ -103,6 +104,20 @@ fn pillStyle(color: ui.Color) ui.Style {
     };
 }
 
+fn pillStyleScaled(color: ui.Color, scale: f32) ui.Style {
+    var style = pillStyle(color);
+    style.height = .{ .px = 54 * scale };
+    style.radius = 27 * scale;
+    style.padding = .{
+        .top = 12 * scale,
+        .right = 18 * scale,
+        .bottom = 12 * scale,
+        .left = 14 * scale,
+    };
+    style.shadow = .{ .color = ui.Color.hex(0x000000).alpha(0.25), .blur = 12 * scale, .y = 3 * scale };
+    return style;
+}
+
 fn supportedImage(path: []const u8) bool {
     const ext = std.fs.path.extension(path);
     return std.ascii.eqlIgnoreCase(ext, ".svg") or
@@ -110,12 +125,12 @@ fn supportedImage(path: []const u8) bool {
         std.ascii.eqlIgnoreCase(ext, ".webp");
 }
 
-fn superGlyph(c: *ui.Context, p: Palette, icon: config.SuperKeyIconConfig, io: ?std.Io) void {
+fn superGlyph(c: *ui.Context, p: Palette, icon: config.SuperKeyIconConfig, io: ?std.Io, scale: f32) void {
     switch (icon.mode) {
         .symbolic, .icon => {
             const name = icon.icon_name orelse "";
             if (name.len > 0) {
-                ui.icon(c, name, .{ .size = 19, .color = p.ink });
+                ui.icon(c, name, .{ .size = 19 * scale, .color = p.ink });
                 return;
             }
         },
@@ -156,42 +171,36 @@ fn superGlyph(c: *ui.Context, p: Palette, icon: config.SuperKeyIconConfig, io: ?
     _ = ui.svg(c, .{ .key = key, .bytes = source, .width = 19, .height = 21 });
 }
 
-fn renderKey(c: *ui.Context, allocator: std.mem.Allocator, code: u16, p: Palette, icon: config.SuperKeyIconConfig, uppercase: bool, io: ?std.Io, font_family: []const u8) void {
+fn renderKey(c: *ui.Context, allocator: std.mem.Allocator, code: u16, p: Palette, icon: config.SuperKeyIconConfig, uppercase: bool, io: ?std.Io, font_family: []const u8, scale: f32) void {
     if (keymap.isSuperKey(code)) {
-        superGlyph(c, p, icon, io);
+        superGlyph(c, p, icon, io, scale);
     } else if (code == keymap.key_leftshift or code == keymap.key_rightshift) {
-        ui.icon(c, "arrow.up", .{ .size = 17, .weight = .bold, .color = p.ink });
+        ui.icon(c, "arrow.up", .{ .size = 17 * scale, .weight = .bold, .color = p.ink });
     } else if (code == keymap.key_leftctrl or code == keymap.key_rightctrl) {
-        ui.text(c, "Ctrl", .{ .size = 19, .weight = .bold, .color = p.ink });
+        ui.text(c, "Ctrl", .{ .size = 19 * scale, .weight = .bold, .color = p.ink });
     } else if (code == keymap.key_leftalt or code == keymap.key_rightalt) {
-        ui.text(c, "Alt", .{ .size = 19, .weight = .bold, .color = p.ink });
+        ui.text(c, "Alt", .{ .size = 19 * scale, .weight = .bold, .color = p.ink });
     } else {
         const name = keyTokenCase(allocator, code, uppercase) catch return;
         defer allocator.free(name);
         const family = if (hasSymbolGlyph(name)) symbolFamily(c, font_family) else null;
-        ui.text(c, name, .{ .size = 21, .weight = .bold, .color = p.ink, .family = family });
+        ui.text(c, name, .{ .size = 21 * scale, .weight = .bold, .color = p.ink, .family = family });
     }
 }
 
-fn renderPlainKey(c: *ui.Context, allocator: std.mem.Allocator, code: u16, font_family: []const u8) void {
+fn renderPlainKey(c: *ui.Context, allocator: std.mem.Allocator, code: u16, p: Palette, font_family: []const u8, scale: f32, radius: f32) void {
     const name = keyToken(allocator, code) catch return;
     defer allocator.free(name);
     const glyphs = std.unicode.utf8CountCodepoints(name) catch name.len;
-    const width: ui.Length = if (glyphs == 1) .{ .px = 54 } else .auto;
-    ui.row(c, .{
-        .width = width,
-        .height = .{ .px = 54 },
-        .background = c.theme.surface,
-        .radius = 27,
-        .corner_circular = true,
-        .padding = .{ .top = 12, .right = 14, .bottom = 12, .left = 14 },
-        .align_items = .center,
-        .justify = .center,
-        .shadow = .{ .color = ui.Color.hex(0x000000).alpha(0.25), .blur = 12, .y = 3 },
-    });
+    const width: ui.Length = if (glyphs == 1) .{ .px = 54 * scale } else .auto;
+    var style = pillStyleScaled(p.shell, scale);
+    style.width = width;
+    style.radius = radius;
+    style.corner_circular = radius >= 27;
+    ui.row(c, style);
     defer ui.end(c);
     const family = if (hasSymbolGlyph(name)) symbolFamily(c, font_family) else null;
-    ui.text(c, name, .{ .size = 21, .weight = .bold, .color = c.theme.text, .family = family });
+    ui.text(c, name, .{ .size = 21 * scale, .weight = .bold, .color = p.ink, .family = family });
 }
 
 pub fn renderKeystrokes(
@@ -219,19 +228,45 @@ pub fn renderKeystrokes(
     defer ui.end(c);
 
     const p = palette(options);
+    const scale = std.math.clamp(@as(f32, @floatCast(options.font_size / 1.2)), 0.25, 8);
+    const radius = std.math.clamp(@as(f32, @floatCast(options.corner_radius * 30.0)), 0, 30);
+    const base_family = if (options.font_family.len == 0) "Noto Sans" else options.font_family;
     for (0..tracker.displayed().len) |index| {
-        const keys = tracker.comboKeys(index);
-        if (!hasModifier(keys)) {
-            if (keys.len > 0) renderPlainKey(c, allocator, keys[0], options.font_family);
+        if (tracker.wordText(index)) |word| {
+            var word_style = pillStyleScaled(p.shell, scale);
+            word_style.radius = radius;
+            word_style.corner_circular = radius >= 27;
+            ui.row(c, word_style);
+            defer ui.end(c);
+            const family = if (hasSymbolGlyph(word))
+                symbolFamily(c, base_family)
+            else
+                c.print("{s}, Noto Sans, DejaVu Sans", .{base_family});
+            ui.text(c, word, .{
+                .size = 19 * scale,
+                .weight = .semibold,
+                .color = p.ink,
+                .family = family,
+            });
             continue;
         }
-        ui.row(c, pillStyle(p.shell));
+        const keys = tracker.comboKeys(index);
+        if (!hasModifier(keys)) {
+            if (keys.len > 0) {
+                renderPlainKey(c, allocator, keys[0], p, options.font_family, scale, radius);
+            }
+            continue;
+        }
+        var combo_style = pillStyleScaled(p.shell, scale);
+        combo_style.radius = radius;
+        combo_style.corner_circular = radius >= 27;
+        ui.row(c, combo_style);
         defer ui.end(c);
         for (keys, 0..) |code, position| {
             if (position > 0) {
-                ui.text(c, "+", .{ .size = 19, .weight = .bold, .color = p.ink });
+                ui.text(c, "+", .{ .size = 19 * scale, .weight = .bold, .color = p.ink });
             }
-            renderKey(c, allocator, code, p, options.super_icon, hasShift(keys), options.io, options.font_family);
+            renderKey(c, allocator, code, p, options.super_icon, hasShift(keys), options.io, options.font_family, scale);
         }
     }
 }
@@ -241,6 +276,8 @@ fn drawBubbleBody(
     p: Palette,
     bubble: bubble_model.ChatBubble,
     radius: f32,
+    font_size: f64,
+    font_family: []const u8,
 ) void {
     var style = pillStyle(p.shell);
     style.height = .{ .px = 44 };
@@ -262,7 +299,14 @@ fn drawBubbleBody(
     text_style.justify = .center;
     ui.row(c, text_style);
     defer ui.end(c);
-    ui.text(c, bubble.textSlice(), .{ .size = 19, .weight = .semibold, .color = p.ink });
+    const bubble_scale = std.math.clamp(@as(f32, @floatCast(font_size)), 0.25, 8);
+    const bubble_family = if (font_family.len == 0) "Noto Sans" else font_family;
+    ui.text(c, bubble.textSlice(), .{
+        .size = 19 * bubble_scale,
+        .weight = .semibold,
+        .color = p.ink,
+        .family = c.print("{s}, Noto Sans, DejaVu Sans", .{bubble_family}),
+    });
 }
 
 pub fn renderBubbles(
@@ -299,7 +343,7 @@ pub fn renderBubbles(
     for (entries) |bubble| {
         const has_patch = corner != null and radius > 0;
         if (!has_patch) {
-            drawBubbleBody(c, p, bubble, radius);
+            drawBubbleBody(c, p, bubble, radius, options.font_size, options.font_family);
             continue;
         }
 
@@ -333,7 +377,7 @@ pub fn renderBubbles(
             .offset = .{ .x = if (anchored_left) radius else -radius },
         };
         if (anchored_left) _ = c.leaf(patch, .none, null);
-        drawBubbleBody(c, p, bubble, radius);
+        drawBubbleBody(c, p, bubble, radius, options.font_size, options.font_family);
         if (!anchored_left) _ = c.leaf(patch, .none, null);
     }
 }
