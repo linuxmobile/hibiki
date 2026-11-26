@@ -148,12 +148,8 @@ pub fn bubbleChar(state: *const XkbState, code: u16) ?u21 {
     return state.keyChar(code);
 }
 
-pub fn isIgnoredKey(code: u16) bool {
+pub fn isModifierKey(code: u16) bool {
     return switch (code) {
-        keymap.key_esc,
-        keymap.key_backspace,
-        keymap.key_tab,
-        keymap.key_enter,
         keymap.key_leftctrl,
         keymap.key_rightctrl,
         keymap.key_leftshift,
@@ -163,6 +159,17 @@ pub fn isIgnoredKey(code: u16) bool {
         keymap.key_leftmeta,
         keymap.key_rightmeta,
         keymap.key_capslock,
+        => true,
+        else => false,
+    };
+}
+
+pub fn isIgnoredKey(code: u16) bool {
+    return isModifierKey(code) or switch (code) {
+        keymap.key_esc,
+        keymap.key_backspace,
+        keymap.key_tab,
+        keymap.key_enter,
         => true,
         else => false,
     };

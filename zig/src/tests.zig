@@ -24,4 +24,5 @@ test {
     _ = @import("services/audio.zig");
     _ = @import("services/portal.zig");
     _ = @import("ui/bubble_model.zig");
+    _ = @import("ui/mode.zig");
 }
