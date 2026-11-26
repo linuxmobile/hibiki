@@ -8,4 +8,5 @@ test {
     _ = @import("compositor/niri.zig");
     _ = @import("compositor/umbriel.zig");
     _ = @import("domain/state.zig");
+    _ = @import("domain/commands.zig");
 }
