@@ -26,4 +26,5 @@ test {
     _ = @import("ui/bubble_model.zig");
     _ = @import("ui/mode.zig");
     _ = @import("ui/icons.zig");
+    _ = @import("ui/launcher.zig");
 }
