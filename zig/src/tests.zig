@@ -25,4 +25,5 @@ test {
     _ = @import("services/portal.zig");
     _ = @import("ui/bubble_model.zig");
     _ = @import("ui/mode.zig");
+    _ = @import("ui/icons.zig");
 }
