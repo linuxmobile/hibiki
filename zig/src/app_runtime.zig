@@ -5,10 +5,23 @@ const evdev = @import("input/evdev.zig");
 const input_dir = "/dev/input";
 const poll_interval_ms: i32 = 100;
 
+pub const Waker = struct {
+    ctx: *anyopaque,
+    wake: *const fn (*anyopaque) void,
+};
+
 pub const SharedQueue = struct {
     allocator: std.mem.Allocator,
     mutex: std.atomic.Mutex = .unlocked,
     items: std.ArrayList(evdev.KeySignal) = .empty,
+    waker: ?Waker = null,
+    waker_mutex: std.atomic.Mutex = .unlocked,
+
+    pub fn setWaker(self: *SharedQueue, waker: Waker) void {
+        while (!self.waker_mutex.tryLock()) std.Thread.yield() catch {};
+        defer self.waker_mutex.unlock();
+        self.waker = waker;
+    }
 
     fn lock(self: *SharedQueue) void {
         while (!self.mutex.tryLock()) {
@@ -21,9 +34,15 @@ pub const SharedQueue = struct {
     }
 
     pub fn push(self: *SharedQueue, signals: []const evdev.KeySignal) !void {
-        self.lock();
-        defer self.unlock();
-        try self.items.appendSlice(self.allocator, signals);
+        {
+            self.lock();
+            defer self.unlock();
+            try self.items.appendSlice(self.allocator, signals);
+        }
+        while (!self.waker_mutex.tryLock()) std.Thread.yield() catch {};
+        const waker = self.waker;
+        self.waker_mutex.unlock();
+        if (waker) |w| w.wake(w.ctx);
     }
 
     pub fn drain(self: *SharedQueue, out: *std.ArrayList(evdev.KeySignal)) !void {
@@ -143,4 +162,23 @@ test "shared queue transfers signals between threads" {
     try std.testing.expectEqual(@as(usize, 1), received.items.len);
     try std.testing.expectEqual(@as(u16, 30), received.items[0].code);
     try std.testing.expectEqual(@as(usize, 0), queue.items.items.len);
+}
+
+test "push wakes the registered listener" {
+    const Probe = struct {
+        calls: usize = 0,
+
+        fn wake(ctx: *anyopaque) void {
+            const probe: *@This() = @ptrCast(@alignCast(ctx));
+            probe.calls += 1;
+        }
+    };
+
+    var probe = Probe{};
+    var queue = SharedQueue{ .allocator = std.testing.allocator };
+    defer queue.items.deinit(std.testing.allocator);
+    queue.setWaker(.{ .ctx = &probe, .wake = &Probe.wake });
+
+    try queue.push(&.{evdev.KeySignal{ .code = 30, .kind = .pressed }});
+    try std.testing.expectEqual(@as(usize, 1), probe.calls);
 }

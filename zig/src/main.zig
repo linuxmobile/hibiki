@@ -4,9 +4,11 @@ const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const combo = @import("input/combo.zig");
 const config = @import("domain/config.zig");
-const bubble_model = @import("ui/bubble_model.zig");
 const settings_view = @import("ui/settings_view.zig");
 const mode_model = @import("ui/mode.zig");
+const overlay = @import("ui/overlay.zig");
+const keystroke_pills = @import("ui/keystroke_pills.zig");
+const gtk_theme = @import("ui/gtk_theme.zig");
 const launcher = @import("ui/launcher.zig");
 const launcher_view = @import("ui/launcher_view.zig");
 const routing = @import("services/routing.zig");
@@ -34,22 +36,57 @@ fn themeFrom(cfg: *const config.KeystrokeConfig) theme_mod.Theme {
     return .dark;
 }
 
-fn wakeContext(ctx: *anyopaque) void {
-    const context: *const ui.Context = @ptrCast(@alignCast(ctx));
-    context.requestFrameFromAnyThread();
+fn windowTheme(cfg: *const config.KeystrokeConfig) ui.Theme {
+    var theme = if (themeFrom(cfg) == .dark) ui.Theme.dark_theme else ui.Theme.light;
+    theme.font = cfg.font_family;
+    theme.mono_font = cfg.font_family;
+    return theme;
 }
 
 fn drainOnMain(ctx: ?*anyopaque) callconv(.c) void {
     const state: *AppState = @ptrCast(@alignCast(ctx orelse return));
     state.drainActions();
+    state.pumpInput();
 }
 
 fn wakeMain(ctx: *anyopaque) void {
     _ = nanoui.App.onMain(ctx, drainOnMain);
 }
 
+fn gtkColor(rgb: [3]u8) ui.Color {
+    return .{
+        .r = @as(f32, @floatFromInt(rgb[0])) / 255,
+        .g = @as(f32, @floatFromInt(rgb[1])) / 255,
+        .b = @as(f32, @floatFromInt(rgb[2])) / 255,
+    };
+}
+
+fn nowNs(io: std.Io) u128 {
+    return @as(u128, @intCast(std.Io.Timestamp.now(io, .awake).nanoseconds));
+}
+
+fn syncExpired(ctx: ?*anyopaque) callconv(.c) void {
+    const state: *AppState = @ptrCast(@alignCast(ctx orelse return));
+    state.syncOverlays(nowNs(state.io));
+}
+
+fn windowClosed(ctx: *anyopaque, _: *nanoui.Window) void {
+    const state: *AppState = @ptrCast(@alignCast(ctx));
+    state.window = null;
+}
+
+fn setWindowVisible(window: *nanoui.Window, visible: bool) void {
+    if (window.isVisible() == visible) return;
+    if (visible) window.show() else window.hide();
+}
+
+fn requestWindowFrame(window: *nanoui.Window) void {
+    if (window.surface) |surface| surface.requestFrame();
+}
+
 const AppState = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
     config: config.KeystrokeConfig,
     repository: settings_service.Repository,
     runtime: *app_runtime.Runtime,
@@ -65,6 +102,12 @@ const AppState = struct {
     settings_view: settings_view.View = .{},
     app: ?*nanoui.App = null,
     window: ?*nanoui.Window = null,
+    keystroke_window: ?*nanoui.Window = null,
+    bubble_window: ?*nanoui.Window = null,
+    keystroke_geometry: overlay.Geometry = .{},
+    bubble_geometry: overlay.Geometry = .{},
+    gtk_shell: ?ui.Color = null,
+    gtk_ink: ?ui.Color = null,
     tray: ?*nanoui.Tray = null,
     service: ?*single_instance.Service = null,
     paused: bool = false,
@@ -101,6 +144,7 @@ const AppState = struct {
 
         return .{
             .allocator = allocator,
+            .io = io,
             .config = value,
             .repository = repository,
             .runtime = runtime,
@@ -124,14 +168,106 @@ const AppState = struct {
     }
 
     fn ensureWindow(self: *AppState) !void {
-        if (self.window != null) return;
+        if (self.window) |window| {
+            window.show();
+            return;
+        }
         const app = self.app orelse return error.NoApp;
         self.window = try app.newWindow(.{
             .title = "Hibiki",
             .width = 900,
             .height = 975,
+            .theme = windowTheme(&self.config),
+            .on_close = .{ .ctx = @ptrCast(self), .func = &windowClosed },
             .content = .{ .view = .init(self, AppState.view) },
         });
+    }
+
+    fn ensureOverlayWindows(self: *AppState) !void {
+        const app = self.app orelse return error.NoApp;
+        if (self.keystroke_window == null) {
+            const geometry = overlay.Geometry.fromPosition(self.config.position, self.config.margin);
+            self.keystroke_geometry = geometry;
+            self.keystroke_window = try app.newWindow(.{
+                .title = "Hibiki Keystrokes",
+                .width = 900,
+                .height = 140,
+                .min_width = 1,
+                .min_height = 1,
+                .decorations = false,
+                .resizable = false,
+                .transparent = true,
+                .visible = false,
+                .theme = windowTheme(&self.config),
+                .skip_taskbar = true,
+                .layer_shell = .{
+                    .layer = .overlay,
+                    .namespace = "hibiki",
+                    .keyboard = .none,
+                    .anchor_top = geometry.anchor_top,
+                    .anchor_right = geometry.anchor_right,
+                    .anchor_bottom = geometry.anchor_bottom,
+                    .anchor_left = geometry.anchor_left,
+                    .margin_top = geometry.margin_top,
+                    .margin_right = geometry.margin_right,
+                    .margin_bottom = geometry.margin_bottom,
+                    .margin_left = geometry.margin_left,
+                    .exclusive_zone = 0,
+                },
+                .content = .{ .view = .init(self, AppState.keystrokeView) },
+            });
+        }
+        if (self.bubble_window == null) {
+            const geometry = overlay.Geometry.fromPosition(self.config.bubble.position, self.config.margin);
+            self.bubble_geometry = geometry;
+            self.bubble_window = try app.newWindow(.{
+                .title = "Hibiki Bubbles",
+                .width = 560,
+                .height = 360,
+                .min_width = 1,
+                .min_height = 1,
+                .decorations = false,
+                .resizable = false,
+                .transparent = true,
+                .visible = false,
+                .theme = windowTheme(&self.config),
+                .skip_taskbar = true,
+                .layer_shell = .{
+                    .layer = .overlay,
+                    .namespace = "hibiki-bubble",
+                    .keyboard = .none,
+                    .anchor_top = geometry.anchor_top,
+                    .anchor_right = geometry.anchor_right,
+                    .anchor_bottom = geometry.anchor_bottom,
+                    .anchor_left = geometry.anchor_left,
+                    .margin_top = geometry.margin_top,
+                    .margin_right = geometry.margin_right,
+                    .margin_bottom = geometry.margin_bottom,
+                    .margin_left = geometry.margin_left,
+                    .exclusive_zone = 0,
+                },
+                .content = .{ .view = .init(self, AppState.bubbleView) },
+            });
+        }
+    }
+
+    fn reloadOverlays(self: *AppState) !void {
+        const keystroke = overlay.Geometry.fromPosition(self.config.position, self.config.margin);
+        const bubble = overlay.Geometry.fromPosition(self.config.bubble.position, self.config.margin);
+        if (self.keystroke_window) |window| {
+            if (!self.keystroke_geometry.eql(keystroke)) {
+                window.close();
+                self.keystroke_window = null;
+            }
+        }
+        if (self.bubble_window) |window| {
+            if (!self.bubble_geometry.eql(bubble)) {
+                window.close();
+                self.bubble_window = null;
+            }
+        }
+        try self.ensureOverlayWindows();
+        self.syncOverlays(nowNs(self.io));
     }
 
     fn onLauncherAction(ctx: *anyopaque, action: launcher.LauncherAction) void {
@@ -219,9 +355,6 @@ const AppState = struct {
 
     fn view(self: *AppState, c: *ui.Context) void {
         settings_view.applyTheme(c, self.config.keystroke_theme);
-        if (self.service) |service| {
-            service.setWaker(.{ .ctx = @ptrCast(c), .wake = wakeContext });
-        }
         self.drainActions();
         ui.column(c, .{
             .width = .fill,
@@ -232,52 +365,82 @@ const AppState = struct {
         });
         defer ui.end(c);
 
-        const allocator = c.alloc();
-        self.runtime.drain(&self.signals) catch {};
-        for (self.signals.items) |signal| {
-            const now_ns: u128 = @intFromFloat(c.time * std.time.ns_per_s);
-            self.processSignal(signal, now_ns);
-        }
-        const pending = self.signals.items.len;
-        self.signals.clearRetainingCapacity();
-        if (pending > 0 or self.tracker.displayed().len > 0) c.frameIn(0.05);
-
         if (self.show_settings) {
             self.renderSettings(c);
             return;
         }
+        launcher_view.render(c, c.alloc(), &self.config, .{
+            .ctx = self,
+            .on_action = onLauncherAction,
+        });
+    }
 
+    fn keystrokeView(self: *AppState, c: *ui.Context) void {
+        const now_ns = nowNs(self.io);
         const entries = self.tracker.displayed();
-        if (entries.len == 0) {
-            launcher_view.render(c, allocator, &self.config, .{
-                .ctx = self,
-                .on_action = onLauncherAction,
-            });
+        if (!overlay.keystrokeVisible(entries, now_ns, self.timeoutNs())) {
+            _ = nanoui.App.onMain(@ptrCast(self), syncExpired);
             return;
         }
+        c.frameIn(0.05);
+        keystroke_pills.renderKeystrokes(c, c.alloc(), &self.tracker, .{
+            .position = self.config.position,
+            .background = self.config.background,
+            .foreground = self.config.foreground,
+            .opacity = self.config.opacity,
+            .shell_override = if (self.config.background == null) self.gtk_shell else null,
+            .ink_override = if (self.config.foreground == null) self.gtk_ink else null,
+            .super_icon = self.config.super_key_icon,
+            .io = self.io,
+            .font_family = self.config.font_family,
+        });
+    }
 
-        if (self.mode.mode == .bubble) {
-            for (self.bubbles.entries()) |bubble| {
-                ui.text(c, bubble.textSlice(), .{ .size = 20, .color = c.theme.text });
-            }
+    fn bubbleView(self: *AppState, c: *ui.Context) void {
+        const now_ns = nowNs(self.io);
+        const entries = self.bubbles.entries();
+        if (!overlay.bubbleVisible(entries, now_ns, self.timeoutNs())) {
+            _ = nanoui.App.onMain(@ptrCast(self), syncExpired);
             return;
         }
+        c.frameIn(0.05);
+        keystroke_pills.renderBubbles(c, c.alloc(), entries, .{
+            .position = self.config.bubble.position,
+            .background = self.config.bubble.background,
+            .foreground = self.config.bubble.foreground,
+            .opacity = self.config.bubble.opacity,
+            .shell_override = if (self.config.bubble.background == null) self.gtk_shell else null,
+            .ink_override = if (self.config.bubble.foreground == null) self.gtk_ink else null,
+        });
+    }
 
-        for (0..entries.len) |index| {
-            const label = bubble_model.comboLabel(allocator, &self.tracker, index) catch continue;
-            defer allocator.free(label);
-            ui.card(c, .{
-                .padding = .{ .top = 8, .right = 12, .bottom = 8, .left = 12 },
-                .background = c.theme.surface,
-                .radius = 10,
-            });
-            ui.text(c, label, .{
-                .size = 20,
-                .weight = .semibold,
-                .color = c.theme.text,
-            });
-            ui.end(c);
-        }
+    fn timeoutNs(self: *const AppState) u128 {
+        return @as(u128, self.config.display_timeout_ms) * std.time.ns_per_ms;
+    }
+
+    fn pumpInput(self: *AppState) void {
+        self.runtime.drain(&self.signals) catch return;
+        defer self.signals.clearRetainingCapacity();
+        if (self.signals.items.len == 0) return;
+        const now_ns = nowNs(self.io);
+        for (self.signals.items) |signal| self.processSignal(signal, now_ns);
+        self.syncOverlays(now_ns);
+    }
+
+    fn syncOverlays(self: *AppState, now_ns: u128) void {
+        const keystroke_window = self.keystroke_window orelse return;
+        const bubble_window = self.bubble_window orelse return;
+        self.tracker.removeExpired(now_ns);
+        self.bubbles.removeExpired(now_ns);
+        const timeout = self.timeoutNs();
+        const show_keys = self.mode.mode == .keystroke and self.config.show_visual and
+            overlay.keystrokeVisible(self.tracker.displayed(), now_ns, timeout);
+        const show_bubbles = self.mode.mode == .bubble and self.config.show_visual and
+            overlay.bubbleVisible(self.bubbles.entries(), now_ns, timeout);
+        setWindowVisible(keystroke_window, show_keys);
+        setWindowVisible(bubble_window, show_bubbles);
+        if (show_keys) requestWindowFrame(keystroke_window);
+        if (show_bubbles) requestWindowFrame(bubble_window);
     }
 
     fn processSignal(self: *AppState, signal: evdev.KeySignal, now_ns: u128) void {
@@ -335,6 +498,8 @@ const AppState = struct {
             .toggle_mode = self.config.toggle_mode_hotkey,
         });
         self.refreshTray();
+        self.reloadOverlays() catch {};
+        if (self.window) |window| window.hide();
     }
 };
 
@@ -381,6 +546,21 @@ pub fn main(init: std.process.Init) !void {
     const app = try nanoui.App.create(init, .{ .name = "Hibiki" });
     state.app = app;
     defer app.destroy();
+    const symbol_ranges = &[_][2]u21{ .{ 0xe000, 0xf8ff }, .{ 0xf0000, 0xffffd } };
+    if (std.Io.Dir.cwd().readFileAlloc(init.io, "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf", init.gpa, .limited(16 * 1024 * 1024)) catch null) |font_bytes| {
+        defer init.gpa.free(font_bytes);
+        ui.registerFontFace(init.gpa, .{
+            .family = "HibikiSymbols",
+            .bytes = font_bytes,
+            .ranges = symbol_ranges,
+        }) catch {};
+    } else {
+        ui.registerFontFace(init.gpa, .{
+            .family = "HibikiSymbols",
+            .local = "JetBrainsMono Nerd Font",
+            .ranges = symbol_ranges,
+        }) catch {};
+    }
     defer {
         if (inbound) |service| {
             service.deinit();
@@ -400,9 +580,14 @@ pub fn main(init: std.process.Init) !void {
     }) catch null;
     state.refreshTray();
 
-    if (parsed.no_ui) {
-        if (inbound) |service| service.setWaker(.{ .ctx = @ptrCast(&state), .wake = wakeMain });
+    if (inbound) |service| service.setWaker(.{ .ctx = @ptrCast(&state), .wake = wakeMain });
+    state.runtime.queue.setWaker(.{ .ctx = @ptrCast(&state), .wake = wakeMain });
+    if (!parsed.no_ui) {
+        try state.ensureOverlayWindows();
+        if (gtk_theme.accent()) |palette| {
+            state.gtk_shell = gtkColor(palette.background);
+            state.gtk_ink = gtkColor(palette.foreground);
+        }
     }
-    if (!parsed.no_ui) try state.ensureWindow();
     try app.run();
 }

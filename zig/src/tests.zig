@@ -25,6 +25,9 @@ test {
     _ = @import("services/portal.zig");
     _ = @import("ui/bubble_model.zig");
     _ = @import("ui/mode.zig");
+    _ = @import("ui/overlay.zig");
+    _ = @import("ui/keystroke_pills.zig");
+    _ = @import("ui/gtk_theme.zig");
     _ = @import("ui/icons.zig");
     _ = @import("ui/launcher.zig");
     _ = @import("ui/launcher_view.zig");

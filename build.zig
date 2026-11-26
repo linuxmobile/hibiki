@@ -11,6 +11,7 @@ pub fn build(b: *std.Build) void {
 
     const app_options = b.addOptions();
     app_options.addOption([]const u8, "version", manifest.version);
+    app_options.addOption([]const u8, "logo_svg", @embedFile("src/assets/logo-symbolic.svg"));
     const app_options_module = app_options.createModule();
 
     const root_module = b.createModule(.{
