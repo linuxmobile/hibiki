@@ -12,11 +12,45 @@ const app_runtime = @import("app_runtime.zig");
 const evdev = @import("input/evdev.zig");
 const XkbState = @import("input/xkb.zig").XkbState;
 const compositor_mod = @import("compositor/mod.zig");
+const settings_service = @import("services/settings.zig");
+const tray_mod = @import("services/tray.zig");
+const single_instance = @import("services/single_instance.zig");
+const cli = @import("cli.zig");
+const daemon = @import("daemon.zig");
+const theme_mod = @import("ui/icons.zig");
+
+fn configDirectory(allocator: std.mem.Allocator) ![]u8 {
+    if (std.c.getenv("XDG_CONFIG_HOME")) |base| {
+        return std.fs.path.join(allocator, &.{ std.mem.span(base), "hibiki" });
+    }
+    const home = std.c.getenv("HOME") orelse return error.HomeNotFound;
+    return std.fs.path.join(allocator, &.{ std.mem.span(home), ".config", "hibiki" });
+}
+
+fn themeFrom(cfg: *const config.KeystrokeConfig) theme_mod.Theme {
+    if (std.mem.eql(u8, cfg.keystroke_theme, "light")) return .light;
+    return .dark;
+}
+
+fn wakeContext(ctx: *anyopaque) void {
+    const context: *const ui.Context = @ptrCast(@alignCast(ctx));
+    context.requestFrameFromAnyThread();
+}
+
+fn drainOnMain(ctx: ?*anyopaque) callconv(.c) void {
+    const state: *AppState = @ptrCast(@alignCast(ctx orelse return));
+    state.drainActions();
+}
+
+fn wakeMain(ctx: *anyopaque) void {
+    _ = nanoui.App.onMain(ctx, drainOnMain);
+}
 
 const AppState = struct {
     allocator: std.mem.Allocator,
     config: config.KeystrokeConfig,
-    runtime: app_runtime.Runtime,
+    repository: settings_service.Repository,
+    runtime: *app_runtime.Runtime,
     xkb: XkbState,
     router: routing.Engine = .{},
     mode: mode_model.ModeController = .{},
@@ -25,9 +59,25 @@ const AppState = struct {
     signals: std.ArrayList(evdev.KeySignal) = .empty,
     tracker: combo.Tracker = combo.Tracker.init(.{}),
     show_settings: bool = false,
+    actions: *tray_mod.ActionQueue,
+    app: ?*nanoui.App = null,
+    window: ?*nanoui.Window = null,
+    tray: ?*nanoui.Tray = null,
+    service: ?*single_instance.Service = null,
+    paused: bool = false,
+    theme: theme_mod.Theme = .dark,
 
-    fn init(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map) !AppState {
-        var value = try config.KeystrokeConfig.init(allocator);
+    fn init(
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        environ: *const std.process.Environ.Map,
+        actions: *tray_mod.ActionQueue,
+    ) !AppState {
+        const directory = try configDirectory(allocator);
+        defer allocator.free(directory);
+        var repository = try settings_service.Repository.init(allocator, io, directory);
+        errdefer repository.deinit();
+        var value = repository.load() catch try config.KeystrokeConfig.init(allocator);
         errdefer value.deinit(allocator);
 
         var router = routing.Engine{};
@@ -40,17 +90,23 @@ const AppState = struct {
         });
 
         var runtime = try app_runtime.Runtime.start(allocator, io, value.all_keyboards);
-        errdefer runtime.deinit();
+        errdefer {
+            runtime.deinit();
+            allocator.destroy(runtime);
+        }
         const xkb = try XkbState.init(allocator, value.keyboard_layout);
 
         return .{
             .allocator = allocator,
             .config = value,
+            .repository = repository,
             .runtime = runtime,
             .xkb = xkb,
             .router = router,
             .compositor = compositor_mod.detect(compositor_mod.DetectionEnv.fromGlobal(environ)),
             .bubbles = mode_model.BubbleController.init(value.display_timeout_ms),
+            .actions = actions,
+            .theme = themeFrom(&value),
         };
     }
 
@@ -58,10 +114,101 @@ const AppState = struct {
         self.signals.deinit(self.allocator);
         self.xkb.deinit();
         self.runtime.deinit();
+        self.allocator.destroy(self.runtime);
         self.config.deinit(self.allocator);
+        self.repository.deinit();
+    }
+
+    fn ensureWindow(self: *AppState) !void {
+        if (self.window != null) return;
+        const app = self.app orelse return error.NoApp;
+        self.window = try app.newWindow(.{
+            .title = "Hibiki",
+            .width = 900,
+            .height = 480,
+            .content = .{ .view = .init(self, AppState.view) },
+        });
+    }
+
+    fn trayMenu(self: *AppState) [9]nanoui.MenuItem {
+        const click = nanoui.MenuClick.of(self, AppState.onTrayClick);
+        return .{
+            .{ .label = "Keystroke Mode", .id = "keystroke-mode", .click = click },
+            .{ .label = "Bubble Mode", .id = "bubble-mode", .click = click },
+            .{ .label = "Toggle Sounds", .id = "toggle-sounds", .click = click },
+            .{ .label = "Toggle Visualizer", .id = "toggle-visualizer", .click = click },
+            .{ .is_separator = true },
+            .{ .label = "Settings", .id = "settings", .click = click },
+            .{ .label = if (self.paused) "Resume" else "Pause", .id = "pause", .click = click },
+            .{ .is_separator = true },
+            .{ .label = "Quit", .id = "quit", .click = click },
+        };
+    }
+
+    fn onTrayClick(self: *AppState, item: *nanoui.menu.Item) void {
+        if (tray_mod.actionForId(item.id)) |action| self.handleAction(action);
+    }
+
+    fn onTrayIconClick(ctx: *anyopaque, _: *nanoui.Tray) void {
+        const self: *AppState = @ptrCast(@alignCast(ctx));
+        self.ensureWindow() catch {};
+    }
+
+    fn refreshTray(self: *AppState) void {
+        const icon = self.tray orelse return;
+        self.theme = themeFrom(&self.config);
+        const tip = tray_mod.tooltip(self.allocator, self.paused) catch return;
+        defer self.allocator.free(tip);
+        icon.setTooltip(tip);
+        const pixels = tray_mod.iconPixels(self.allocator, self.theme) catch return;
+        defer self.allocator.free(pixels);
+        icon.setImage(pixels, tray_mod.icon_size, tray_mod.icon_size, 1.0, false);
+        const menu = self.trayMenu();
+        icon.updateMenu(&menu) catch {};
+    }
+
+    fn drainActions(self: *AppState) void {
+        var pending: std.ArrayList(tray_mod.AppAction) = .empty;
+        defer pending.deinit(self.allocator);
+        self.actions.drain(&pending) catch return;
+        for (pending.items) |action| self.handleAction(action);
+    }
+
+    fn handleAction(self: *AppState, action: tray_mod.AppAction) void {
+        switch (action) {
+            .show_launcher => {
+                self.show_settings = false;
+                self.ensureWindow() catch {};
+            },
+            .keystroke_mode => _ = self.mode.switchTo(.keystroke),
+            .bubble_mode => _ = self.mode.switchTo(.bubble),
+            .toggle_mode => _ = self.mode.toggle(),
+            .toggle_sound => {
+                self.config.sound.enabled = !self.config.sound.enabled;
+                self.repository.save(&self.config) catch {};
+            },
+            .toggle_visual => {
+                self.config.show_visual = !self.config.show_visual;
+                self.repository.save(&self.config) catch {};
+                if (!self.config.show_visual) self.bubbles.reset();
+            },
+            .open_settings => {
+                self.show_settings = true;
+                self.ensureWindow() catch {};
+            },
+            .toggle_pause => {
+                self.paused = self.router.toggleCapture() == .paused;
+                self.refreshTray();
+            },
+            .quit => if (self.app) |app| app.quit(),
+        }
     }
 
     fn view(self: *AppState, c: *ui.Context) void {
+        if (self.service) |service| {
+            service.setWaker(.{ .ctx = @ptrCast(c), .wake = wakeContext });
+        }
+        self.drainActions();
         ui.column(c, .{
             .width = .fill,
             .height = .fill,
@@ -177,7 +324,11 @@ const AppState = struct {
                 _ = settings_model.applyBool(&self.config, field.key, !enabled);
             }
         }
-        if (ui.button(c, "Done", .{ .variant = .primary }).clicked) self.show_settings = false;
+        if (ui.button(c, "Done", .{ .variant = .primary }).clicked) {
+            self.show_settings = false;
+            self.repository.save(&self.config) catch {};
+            self.refreshTray();
+        }
     }
 
     fn boolSetting(self: *const AppState, key: []const u8) bool {
@@ -191,15 +342,70 @@ const AppState = struct {
 };
 
 pub fn main(init: std.process.Init) !void {
-    var state = try AppState.init(init.gpa, init.io, init.environ_map);
+    var arena = std.heap.ArenaAllocator.init(init.gpa);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    const args = try init.minimal.args.toSlice(scratch);
+    const parsed = cli.parse(args);
+    const stdout = std.Io.File.stdout();
+
+    if (parsed.help) {
+        try stdout.writeStreamingAll(init.io, cli.help_text);
+        return;
+    }
+    if (parsed.version) {
+        try stdout.writeStreamingAll(init.io, "hibiki " ++ cli.version ++ "\n");
+        return;
+    }
+    if (parsed.daemon) {
+        try daemon.detach(init.gpa, args);
+        return;
+    }
+
+    var actions = tray_mod.ActionQueue.init(init.gpa);
+    defer actions.deinit();
+
+    var inbound: ?*single_instance.Service = null;
+    if (single_instance.Service.spawn(init.gpa, &actions)) |service| {
+        inbound = service;
+    } else |err| switch (err) {
+        error.NameOwned => {
+            _ = try single_instance.forward(scratch, args[1..]);
+            return;
+        },
+        else => {},
+    }
+
+    var state = try AppState.init(init.gpa, init.io, init.environ_map, &actions);
     defer state.deinit();
+    state.service = inbound;
+    for (parsed.actionSlice()) |action| try actions.push(action);
+
     const app = try nanoui.App.create(init, .{ .name = "Hibiki" });
+    state.app = app;
     defer app.destroy();
-    _ = try app.newWindow(.{
+    defer {
+        if (inbound) |service| {
+            service.deinit();
+            inbound = null;
+            state.service = null;
+        }
+    }
+
+    const tip = tray_mod.tooltip(init.gpa, false) catch null;
+    defer if (tip) |text| init.gpa.free(text);
+    const menu = state.trayMenu();
+    state.tray = app.newTray(.{
         .title = "Hibiki",
-        .width = 900,
-        .height = 480,
-        .content = .{ .view = .init(&state, AppState.view) },
-    });
+        .tooltip = tip orelse "Hibiki Visualizer - Running",
+        .menu = &menu,
+        .on_click = .{ .ctx = @ptrCast(&state), .func = &AppState.onTrayIconClick },
+    }) catch null;
+    state.refreshTray();
+
+    if (parsed.no_ui) {
+        if (inbound) |service| service.setWaker(.{ .ctx = @ptrCast(&state), .wake = wakeMain });
+    }
+    if (!parsed.no_ui) try state.ensureWindow();
     try app.run();
 }

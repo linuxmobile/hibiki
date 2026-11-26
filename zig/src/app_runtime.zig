@@ -69,12 +69,16 @@ pub const Runtime = struct {
         allocator: std.mem.Allocator,
         io: std.Io,
         all_keyboards: bool,
-    ) !Runtime {
-        var runtime = Runtime{
+    ) !*Runtime {
+        const runtime = try allocator.create(Runtime);
+        runtime.* = .{
             .allocator = allocator,
             .queue = .{ .allocator = allocator },
         };
-        errdefer runtime.deinit();
+        errdefer {
+            runtime.deinit();
+            allocator.destroy(runtime);
+        }
 
         const discovered = try evdev.discoverKeyboards(allocator, io, input_dir);
         runtime.devices = discovered;
