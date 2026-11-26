@@ -52,15 +52,15 @@ pub const Card = struct {
 pub fn cards() [3]Card {
     return .{
         .{
-            .title = "Keystroke",
-            .description = "See every key as you type",
+            .title = "Keystrokes",
+            .description = "Visualize shortcuts on screen.",
             .icon_name = "input-keyboard-symbolic",
             .action = .keystroke_mode,
         },
         .{
-            .title = "Bubble",
-            .description = "Show typed words in chat bubbles",
-            .icon_name = "document-text-symbolic",
+            .title = "Bubble Text",
+            .description = "Display context as floating bubbles.",
+            .icon_name = "chat-symbolic",
             .action = .bubble_mode,
         },
         .{
@@ -88,6 +88,27 @@ pub fn bindings(value: *const config.KeystrokeConfig) [6]Binding {
     };
 }
 
+fn plainKeyName(code: u16) ?[]const u8 {
+    return switch (code) {
+        keymap.key_esc => "Escape",
+        keymap.key_tab => "Tab",
+        keymap.key_backspace => "Backspace",
+        keymap.key_enter, keymap.key_kpenter => "Enter",
+        keymap.key_space => "Space",
+        keymap.key_up => "Up",
+        keymap.key_down => "Down",
+        keymap.key_left => "Left",
+        keymap.key_right => "Right",
+        keymap.key_home => "Home",
+        keymap.key_end => "End",
+        keymap.key_pageup => "Page Up",
+        keymap.key_pagedown => "Page Down",
+        keymap.key_insert => "Insert",
+        keymap.key_delete => "Delete",
+        else => null,
+    };
+}
+
 pub fn formatHotkey(
     allocator: std.mem.Allocator,
     accelerator: []const u8,
@@ -102,9 +123,9 @@ pub fn formatHotkey(
     const writer = &output.writer;
     var first = true;
     const labels = [_]struct { active: bool, label: []const u8 }{
+        .{ .active = combo.shift, .label = "Shift" },
         .{ .active = combo.ctrl, .label = "Ctrl" },
         .{ .active = combo.alt, .label = "Alt" },
-        .{ .active = combo.shift, .label = "Shift" },
         .{ .active = combo.meta, .label = "Super" },
     };
     for (labels) |entry| {
@@ -115,9 +136,13 @@ pub fn formatHotkey(
     }
     if (!first) try writer.writeAll(" + ");
 
-    const name = try keymap.keyToDisplayName(allocator, combo.key.?);
-    defer allocator.free(name);
-    try writer.writeAll(name);
+    if (plainKeyName(combo.key.?)) |plain| {
+        try writer.writeAll(plain);
+    } else {
+        const name = try keymap.keyToDisplayName(allocator, combo.key.?);
+        defer allocator.free(name);
+        try writer.writeAll(name);
+    }
     return try output.toOwnedSlice();
 }
 
@@ -136,6 +161,8 @@ test "drag state clamps margins at the origin" {
 
 test "launcher cards and bindings mirror the Rust launcher" {
     const available = cards();
+    try std.testing.expectEqualStrings("Keystrokes", available[0].title);
+    try std.testing.expectEqualStrings("Bubble Text", available[1].title);
     try std.testing.expectEqual(LauncherAction.settings, available[2].action);
     try std.testing.expectEqualStrings("emblem-system-symbolic", available[2].icon_name);
 
@@ -153,5 +180,9 @@ test "format accelerators for launcher chips" {
 
     const label = try formatHotkey(std.testing.allocator, "<Shift><Control>b");
     defer std.testing.allocator.free(label);
-    try std.testing.expectEqualStrings("Ctrl + Shift + B", label);
+    try std.testing.expectEqualStrings("Shift + Ctrl + B", label);
+
+    const escape = try formatHotkey(std.testing.allocator, "Escape");
+    defer std.testing.allocator.free(escape);
+    try std.testing.expectEqualStrings("Escape", escape);
 }

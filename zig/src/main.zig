@@ -7,6 +7,8 @@ const config = @import("domain/config.zig");
 const bubble_model = @import("ui/bubble_model.zig");
 const settings_view = @import("ui/settings_view.zig");
 const mode_model = @import("ui/mode.zig");
+const launcher = @import("ui/launcher.zig");
+const launcher_view = @import("ui/launcher_view.zig");
 const routing = @import("services/routing.zig");
 const app_runtime = @import("app_runtime.zig");
 const evdev = @import("input/evdev.zig");
@@ -127,9 +129,18 @@ const AppState = struct {
         self.window = try app.newWindow(.{
             .title = "Hibiki",
             .width = 900,
-            .height = 720,
+            .height = 975,
             .content = .{ .view = .init(self, AppState.view) },
         });
+    }
+
+    fn onLauncherAction(ctx: *anyopaque, action: launcher.LauncherAction) void {
+        const self: *AppState = @ptrCast(@alignCast(ctx));
+        switch (action) {
+            .keystroke_mode => _ = self.mode.switchTo(.keystroke),
+            .bubble_mode => _ = self.mode.switchTo(.bubble),
+            .settings => self.show_settings = true,
+        }
     }
 
     fn trayMenu(self: *AppState) [9]nanoui.MenuItem {
@@ -237,10 +248,11 @@ const AppState = struct {
         }
 
         const entries = self.tracker.displayed();
-        if (ui.button(c, "Preferences", .{}).clicked) self.show_settings = true;
         if (entries.len == 0) {
-            ui.text(c, "Hibiki", .{ .size = 32, .weight = .semibold });
-            ui.text(c, self.compositor.displayName(), .{ .size = 14, .color = c.theme.muted });
+            launcher_view.render(c, allocator, &self.config, .{
+                .ctx = self,
+                .on_action = onLauncherAction,
+            });
             return;
         }
 
