@@ -130,25 +130,23 @@ pub const DetectionEnv = struct {
     xdg_runtime_dir: ?[]const u8 = null,
     wayland_display: ?[]const u8 = null,
 
-    pub fn fromGlobal() DetectionEnv {
+    pub fn fromGlobal(environ: *const std.process.Environ.Map) DetectionEnv {
         return .{
-            .hyprland_instance = globalEnvLookup("HYPRLAND_INSTANCE_SIGNATURE"),
-            .sway_socket = globalEnvLookup("SWAYSOCK"),
-            .niri_socket = globalEnvLookup("NIRI_SOCKET"),
-            .niri_socket_path = globalEnvLookup("NIRI_SOCKET_PATH"),
-            .umbriel_socket = globalEnvLookup("UMBRIEL_SOCKET"),
-            .wayfire_socket = globalEnvLookup("WAYFIRE_SOCKET"),
-            .current_desktop = globalEnvLookup("XDG_CURRENT_DESKTOP"),
-            .xdg_runtime_dir = globalEnvLookup("XDG_RUNTIME_DIR"),
-            .wayland_display = globalEnvLookup("WAYLAND_DISPLAY"),
+            .hyprland_instance = globalEnvLookup(environ, "HYPRLAND_INSTANCE_SIGNATURE"),
+            .sway_socket = globalEnvLookup(environ, "SWAYSOCK"),
+            .niri_socket = globalEnvLookup(environ, "NIRI_SOCKET"),
+            .niri_socket_path = globalEnvLookup(environ, "NIRI_SOCKET_PATH"),
+            .umbriel_socket = globalEnvLookup(environ, "UMBRIEL_SOCKET"),
+            .wayfire_socket = globalEnvLookup(environ, "WAYFIRE_SOCKET"),
+            .current_desktop = globalEnvLookup(environ, "XDG_CURRENT_DESKTOP"),
+            .xdg_runtime_dir = globalEnvLookup(environ, "XDG_RUNTIME_DIR"),
+            .wayland_display = globalEnvLookup(environ, "WAYLAND_DISPLAY"),
         };
     }
 };
 
-fn globalEnvLookup(key: []const u8) ?[]const u8 {
-    const environ = std.process.Environ{ .block = .{ .use_global = true } };
-    const value = environ.getPosix(key) orelse return null;
-    return value[0..value.len];
+fn globalEnvLookup(environ: *const std.process.Environ.Map, key: []const u8) ?[]const u8 {
+    return environ.get(key);
 }
 
 fn containsAsciiIgnoreCase(haystack: []const u8, needle: []const u8) bool {
