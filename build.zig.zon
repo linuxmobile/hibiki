@@ -1,0 +1,17 @@
+.{
+    .name = .hibiki,
+    .version = "0.3.0-dev",
+    .fingerprint = 0xa5099d1f50dcc00f,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .nanoui = .{
+            .url = "git+https://github.com/justrach/nanoui#v0.14.12",
+            .hash = "nanoui-0.14.12-we0KMSElZAD98FuDS64AOqDfuza1clLRLoPdeUIdZKfv",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "zig/src",
+    },
+}

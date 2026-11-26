@@ -4,3 +4,6 @@ result
 dist/
 .appimage-tools/
 /packaging/arch/hibiki-bin
+/.zig-cache
+/zig-out/
+/zig-pkg/
