@@ -5,7 +5,7 @@ const ui = nanoui.ui;
 const combo = @import("input/combo.zig");
 const config = @import("domain/config.zig");
 const bubble_model = @import("ui/bubble_model.zig");
-const settings_model = @import("ui/settings_model.zig");
+const settings_view = @import("ui/settings_view.zig");
 const mode_model = @import("ui/mode.zig");
 const routing = @import("services/routing.zig");
 const app_runtime = @import("app_runtime.zig");
@@ -60,6 +60,7 @@ const AppState = struct {
     tracker: combo.Tracker = combo.Tracker.init(.{}),
     show_settings: bool = false,
     actions: *tray_mod.ActionQueue,
+    settings_view: settings_view.View = .{},
     app: ?*nanoui.App = null,
     window: ?*nanoui.Window = null,
     tray: ?*nanoui.Tray = null,
@@ -112,6 +113,7 @@ const AppState = struct {
 
     fn deinit(self: *AppState) void {
         self.signals.deinit(self.allocator);
+        self.settings_view.deinit();
         self.xkb.deinit();
         self.runtime.deinit();
         self.allocator.destroy(self.runtime);
@@ -125,7 +127,7 @@ const AppState = struct {
         self.window = try app.newWindow(.{
             .title = "Hibiki",
             .width = 900,
-            .height = 480,
+            .height = 720,
             .content = .{ .view = .init(self, AppState.view) },
         });
     }
@@ -205,6 +207,7 @@ const AppState = struct {
     }
 
     fn view(self: *AppState, c: *ui.Context) void {
+        settings_view.applyTheme(c, self.config.keystroke_theme);
         if (self.service) |service| {
             service.setWaker(.{ .ctx = @ptrCast(c), .wake = wakeContext });
         }
@@ -307,37 +310,19 @@ const AppState = struct {
     }
 
     fn renderSettings(self: *AppState, c: *ui.Context) void {
-        ui.column(c, .{ .width = .fill, .height = .fill, .gap = 8, .padding = .{ .top = 24 } });
-        defer ui.end(c);
-
-        ui.text(c, "Preferences", .{ .size = 28, .weight = .semibold });
-        for (settings_model.fields) |field| {
-            if (field.kind != .boolean) continue;
-            const enabled = self.boolSetting(field.key);
-            const label = std.fmt.allocPrint(
-                c.alloc(),
-                "{s}: {s}",
-                .{ field.label, if (enabled) "On" else "Off" },
-            ) catch continue;
-            defer c.alloc().free(label);
-            if (ui.button(c, label, .{}).clicked) {
-                _ = settings_model.applyBool(&self.config, field.key, !enabled);
-            }
-        }
-        if (ui.button(c, "Done", .{ .variant = .primary }).clicked) {
-            self.show_settings = false;
-            self.repository.save(&self.config) catch {};
-            self.refreshTray();
-        }
-    }
-
-    fn boolSetting(self: *const AppState, key: []const u8) bool {
-        if (std.mem.eql(u8, key, "combine_modifier_keys")) return self.config.combine_modifier_keys;
-        if (std.mem.eql(u8, key, "separate_duplicate_keys")) return self.config.separate_duplicate_keys;
-        if (std.mem.eql(u8, key, "unify_words")) return self.config.unify_words;
-        if (std.mem.eql(u8, key, "backspace_edits_word")) return self.config.backspace_edits_word;
-        if (std.mem.eql(u8, key, "sound_enabled")) return self.config.sound.enabled;
-        return false;
+        self.settings_view.render(c, self.allocator, &self.config);
+        if (!self.settings_view.close_requested) return;
+        self.settings_view.close_requested = false;
+        self.show_settings = false;
+        self.repository.save(&self.config) catch {};
+        self.router.updateConfig(.{
+            .capture = self.config.keystroke_hotkey,
+            .focus = self.config.bubble.hotkey,
+            .pause = self.config.pause_hotkey,
+            .toggle_focus = self.config.toggle_focus_hotkey,
+            .toggle_mode = self.config.toggle_mode_hotkey,
+        });
+        self.refreshTray();
     }
 };
 
