@@ -13,4 +13,5 @@ test {
     _ = @import("domain/audio.zig");
     _ = @import("domain/config.zig");
     _ = @import("domain/config_loader.zig");
+    _ = @import("input/keymap.zig");
 }
