@@ -2,9 +2,10 @@
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const config = @import("../domain/config.zig");
+const icons = @import("icons.zig");
 const settings_model = @import("settings_model.zig");
 
-pub const Page = enum { keystrokes, bubbles };
+pub const Page = enum { keystrokes, bubbles, sounds };
 
 const Palette = struct {
     background: ui.Color,
@@ -40,17 +41,41 @@ fn colors(c: *ui.Context) Palette {
 }
 
 const fonts = [_][]const u8{
-    "PragmaPro Mono Liga",
-    "SF Compact Display",
-    "SF Compact Rounded",
-    "Inter",
+    "Adwaita Mono",
+    "Adwaita Sans",
+    "Berkeley Mono",
+    "DejaVu Sans",
+    "DejaVu Sans Mono",
+    "DejaVu Serif",
+    "JetBrains Mono",
+    "Liberation Mono",
+    "Liberation Sans",
+    "Liberation Serif",
+    "Noto Sans",
+    "Noto Sans Mono",
+    "Noto Serif",
     "Sans",
+    "Serif",
+    "Monospace",
 };
 
-const packs = [_][]const u8{
-    "Glorious panda",
-    "HyperX Aqua",
-    "NK Cream",
+const SoundPack = struct {
+    id: []const u8,
+    label: []const u8,
+};
+
+const sound_packs = [_]SoundPack{
+    .{ .id = "cherrymx-blue-abs", .label = "CherryMX Blue - ABS keycaps" },
+    .{ .id = "cherrymx-brown-abs", .label = "CherryMX Brown - ABS keycaps" },
+    .{ .id = "cherrymx-red-abs", .label = "CherryMX Red - ABS keycaps" },
+};
+
+const color_cycle = [_][]const u8{
+    "#000000",
+    "#ffffff",
+    "#ff2d78",
+    "#3584e4",
+    "#111111",
 };
 
 const positions = [_]config.Position{
@@ -95,20 +120,20 @@ pub const View = struct {
             .gap = 12,
         });
         defer ui.end(c);
-
         switch (self.page) {
             .keystrokes => self.renderKeystrokes(c, allocator, value),
             .bubbles => self.renderBubbles(c, allocator, value),
+            .sounds => self.renderSounds(c, allocator, value),
         }
     }
 
     fn renderSidebar(self: *View, c: *ui.Context) void {
         ui.column(c, .{
-            .width = .{ .px = 196 },
+            .width = .{ .px = 200 },
             .height = .fill,
             .background = colors(c).sidebar,
             .border = colors(c).border,
-            .padding = .{ .top = 14, .left = 12, .right = 12, .bottom = 14 },
+            .padding = .{ .top = 18, .right = 12, .bottom = 18, .left = 12 },
             .gap = 4,
         });
         defer ui.end(c);
@@ -116,6 +141,7 @@ pub const View = struct {
         const entries = [_]struct { label: []const u8, page: Page }{
             .{ .label = "Keystrokes", .page = .keystrokes },
             .{ .label = "Bubbles", .page = .bubbles },
+            .{ .label = "Sounds", .page = .sounds },
         };
         for (entries) |entry| {
             const active = self.page == entry.page;
@@ -124,22 +150,12 @@ pub const View = struct {
                 .padding = .xy(10, 8),
                 .radius = 8,
                 .background = if (active) colors(c).selected else colors(c).clear,
+                .border = if (active) colors(c).accent else colors(c).clear,
             }, colors(c).hover);
             if (it.clicked) self.page = entry.page;
             ui.text(c, entry.label, .{ .size = 13, .color = colors(c).text });
             c.end();
         }
-
-        ui.spacer(c);
-        const done = ui.pressable(c, .{
-            .width = .fill,
-            .padding = .xy(10, 8),
-            .radius = 8,
-            .background = colors(c).field,
-        }, colors(c).hover);
-        if (done.clicked) self.close_requested = true;
-        ui.text(c, "Done", .{ .size = 13, .color = colors(c).muted });
-        c.end();
     }
 
     fn renderKeystrokes(self: *View, c: *ui.Context, allocator: std.mem.Allocator, value: *config.KeystrokeConfig) void {
@@ -147,18 +163,20 @@ pub const View = struct {
         {
             beginCard(c);
             defer ui.end(c);
-            ui.row(c, .{ .width = .fill, .gap = 40 });
+            ui.row(c, .{ .width = .fill, .gap = 48 });
             defer ui.end(c);
             {
-                ui.column(c, .{ .width = .{ .px = 248 }, .gap = 18 });
+                ui.column(c, .{ .width = .{ .px = 250 }, .gap = 24 });
                 defer ui.end(c);
                 fieldLabel(c, "THEME MODE");
                 self.renderThemeMode(c, allocator, value);
+                renderPercentSlider(c, "OPACITY", &value.opacity);
+                renderPixelSlider(c, "CORNER RADIUS", &value.corner_radius, 30.0);
                 fieldLabel(c, "POSITION");
                 renderPositionGrid(c, &value.position);
             }
             {
-                ui.column(c, .{ .width = .fill, .gap = 14 });
+                ui.column(c, .{ .width = .fill, .gap = 24 });
                 defer ui.end(c);
                 fieldLabel(c, "TYPOGRAPHY");
                 _ = ui.textField(c, &self.font_search, .{
@@ -167,11 +185,10 @@ pub const View = struct {
                     .size = 12,
                 });
                 self.renderFontList(c, allocator, value, &self.font_search);
-                renderScaledValue(c, "SIZE", "{d:.1}x", .{value.font_size}, "x");
-                var size: f32 = @floatCast(value.font_size);
-                if (ui.slider(c, &size, .{ .min = 0.5, .max = 3.0, .width = .fill, .label = "SIZE" })) {
-                    value.font_size = size;
-                }
+                renderMultiplierSlider(c, "SIZE", &value.font_size, 0.5, 4.0);
+                fieldLabel(c, "COLORS");
+                renderColorRow(c, allocator, "Background", &value.background, colors(c).background);
+                renderColorRow(c, allocator, "Text", &value.foreground, colors(c).text);
             }
         }
 
@@ -179,52 +196,24 @@ pub const View = struct {
         {
             beginCard(c);
             defer ui.end(c);
-            ui.row(c, .{ .width = .fill, .gap = 40 });
+            ui.row(c, .{ .width = .fill, .gap = 48 });
             defer ui.end(c);
             {
-                ui.column(c, .{ .width = .{ .px = 248 }, .gap = 18 });
+                ui.column(c, .{ .width = .fill, .gap = 20 });
                 defer ui.end(c);
-                renderScaledValue(c, "DISPLAY DURATION", "{d:.1}s", .{@as(f64, @floatFromInt(value.display_timeout_ms)) / 1000.0}, "s");
-                var seconds: f32 = @as(f32, @floatFromInt(value.display_timeout_ms)) / 1000.0;
-                if (ui.slider(c, &seconds, .{ .min = 0.1, .max = 10.0, .width = .fill, .label = "DISPLAY DURATION" })) {
-                    value.display_timeout_ms = @intFromFloat(@as(f64, seconds) * 1000.0);
-                }
-                renderStepper(c, "Max Visible Keys", &value.max_keys, 1, 50);
+                renderDurationSlider(c, "DISPLAY DURATION", &value.display_timeout_ms);
                 renderToggleRow(c, "Draggable Overlay", "Move visualizer with mouse", &value.keystroke_draggable);
+                renderToggleRow(c, "Separate Repeated Keys", "Show every repeat in its own bubble", &value.separate_duplicate_keys);
+                renderToggleRow(c, "Combine Held Modifier", "Keep modifier attached to following keys", &value.combine_modifier_keys);
+                renderToggleRow(c, "Unify Words", "Group typed characters into one bubble per word", &value.unify_words);
             }
             {
-                ui.column(c, .{ .width = .fill, .gap = 18 });
+                ui.column(c, .{ .width = .fill, .gap = 20 });
                 defer ui.end(c);
                 fieldLabel(c, "GLOBAL HOTKEYS");
-                renderHotkeyRow(c, "Toggle Activation", hotkeyLabel(value.keystroke_hotkey));
-                renderHotkeyRow(c, "Pause/Resume", hotkeyLabel(value.pause_hotkey));
-            }
-        }
-
-        sectionTitle(c, "Key Switches");
-        {
-            beginCard(c);
-            defer ui.end(c);
-            ui.row(c, .{ .width = .fill, .gap = 40 });
-            defer ui.end(c);
-            {
-                ui.column(c, .{ .width = .{ .px = 248 }, .gap = 16 });
-                defer ui.end(c);
-                renderSwitch(c, "Enable Sounds", &value.sound.enabled);
-                fieldLabel(c, "SOUND PACK");
-                _ = ui.textField(c, &self.sound_search, .{
-                    .placeholder = "Find switch sound...",
-                    .width = .fill,
-                    .size = 12,
-                });
-                self.renderPackList(c, allocator, value, &self.sound_search);
-            }
-            {
-                ui.column(c, .{ .width = .fill, .gap = 14 });
-                defer ui.end(c);
-                renderScaledValue(c, "VOLUME", "{d:.0}%", .{value.sound.volume * 100.0}, "%");
-                var volume: f32 = value.sound.volume;
-                if (ui.slider(c, &volume, .{ .width = .fill, .label = "VOLUME" })) value.sound.volume = volume;
+                renderHotkeyRow(c, "Activation Hotkey", value.keystroke_hotkey);
+                renderHotkeyRow(c, "Pause Hotkey", value.pause_hotkey);
+                renderHotkeyRow(c, "Toggle Mode", value.toggle_mode_hotkey);
             }
         }
     }
@@ -234,16 +223,20 @@ pub const View = struct {
         {
             beginCard(c);
             defer ui.end(c);
-            ui.row(c, .{ .width = .fill, .gap = 40 });
+            ui.row(c, .{ .width = .fill, .gap = 48 });
             defer ui.end(c);
             {
-                ui.column(c, .{ .width = .{ .px = 248 }, .gap = 18 });
+                ui.column(c, .{ .width = .{ .px = 250 }, .gap = 24 });
                 defer ui.end(c);
+                fieldLabel(c, "THEME MODE");
+                self.renderThemeMode(c, allocator, value);
+                renderPercentSlider(c, "OPACITY", &value.bubble.opacity);
+                renderPixelSlider(c, "CORNER RADIUS", &value.bubble.corner_radius, 50.0);
                 fieldLabel(c, "POSITION");
                 renderPositionGrid(c, &value.bubble.position);
             }
             {
-                ui.column(c, .{ .width = .fill, .gap = 14 });
+                ui.column(c, .{ .width = .fill, .gap = 24 });
                 defer ui.end(c);
                 fieldLabel(c, "TYPOGRAPHY");
                 _ = ui.textField(c, &self.bubble_font_search, .{
@@ -251,11 +244,11 @@ pub const View = struct {
                     .width = .fill,
                     .size = 12,
                 });
-                self.renderBubbleFontList(c, allocator, value);
-                var font_size: f32 = @floatCast(value.bubble.font_size);
-                if (ui.slider(c, &font_size, .{ .min = 0.5, .max = 3.0, .width = .fill, .label = "SIZE" })) {
-                    value.bubble.font_size = font_size;
-                }
+                self.renderBubbleFontList(c, allocator, value, &self.bubble_font_search);
+                renderMultiplierSlider(c, "SIZE", &value.bubble.font_size, 0.5, 3.0);
+                fieldLabel(c, "COLORS");
+                renderColorRow(c, allocator, "Background", &value.bubble.background, ui.Color.hex(0x111111));
+                renderColorRow(c, allocator, "Text", &value.bubble.foreground, ui.Color.white);
             }
         }
 
@@ -263,70 +256,92 @@ pub const View = struct {
         {
             beginCard(c);
             defer ui.end(c);
-            ui.row(c, .{ .width = .fill, .gap = 40 });
+            ui.row(c, .{ .width = .fill, .gap = 48 });
             defer ui.end(c);
             {
-                ui.column(c, .{ .width = .{ .px = 248 }, .gap = 18 });
+                ui.column(c, .{ .width = .fill, .gap = 20 });
                 defer ui.end(c);
-                renderScaledValue(c, "DISPLAY DURATION", "{d:.1}s", .{@as(f64, @floatFromInt(value.bubble.timeout_ms)) / 1000.0}, "s");
-                var seconds: f32 = @as(f32, @floatFromInt(value.bubble.timeout_ms)) / 1000.0;
-                if (ui.slider(c, &seconds, .{ .min = 0.1, .max = 30.0, .width = .fill, .label = "DISPLAY DURATION" })) {
-                    value.bubble.timeout_ms = @intFromFloat(@as(f64, seconds) * 1000.0);
-                }
-                renderStepper(c, "Max Word Length", &value.max_word_length, 1, 200);
-                renderToggleRow(c, "Unify Words", "Combine typed words into one bubble", &value.unify_words);
+                renderDurationSlider(c, "DISPLAY DURATION", &value.bubble.timeout_ms);
+                renderToggleRow(c, "Draggable Overlay", "Move visualizer with mouse", &value.bubble.draggable);
             }
             {
-                ui.column(c, .{ .width = .fill, .gap = 18 });
+                ui.column(c, .{ .width = .fill, .gap = 20 });
                 defer ui.end(c);
                 fieldLabel(c, "GLOBAL HOTKEYS");
-                renderHotkeyRow(c, "Toggle Focus", hotkeyLabel(value.toggle_focus_hotkey));
-                renderHotkeyRow(c, "Switch Mode", hotkeyLabel(value.toggle_mode_hotkey));
+                renderHotkeyRow(c, "Activation Hotkey", value.bubble.hotkey);
+                renderHotkeyRow(c, "Focus Hotkey", value.toggle_focus_hotkey);
+            }
+        }
+    }
+
+    fn renderSounds(self: *View, c: *ui.Context, allocator: std.mem.Allocator, value: *config.KeystrokeConfig) void {
+        sectionTitle(c, "Sounds");
+        {
+            beginCard(c);
+            defer ui.end(c);
+            renderToggleRow(c, "Enable Sounds", "Play sounds for every key press.", &value.sound.enabled);
+            renderToggleRow(c, "Show Visualizer", "Draw keystrokes or bubbles on screen. Turn off to only hear sounds.", &value.show_visual);
+        }
+        {
+            beginCard(c);
+            defer ui.end(c);
+            fieldLabel(c, "SOUND PACK");
+            ui.row(c, .{ .width = .fill, .gap = 32 });
+            defer ui.end(c);
+            {
+                ui.column(c, .{ .width = .{ .px = 320 }, .gap = 12 });
+                defer ui.end(c);
+                renderFolderRow(c, allocator, &value.sound.folder);
+                _ = ui.textField(c, &self.sound_search, .{
+                    .placeholder = "Find sound...",
+                    .width = .fill,
+                    .size = 12,
+                });
+                self.renderPackList(c, allocator, value, &self.sound_search);
+            }
+            {
+                ui.column(c, .{ .width = .fill, .gap = 20 });
+                defer ui.end(c);
+                renderVolumeSlider(c, "VOLUME", &value.sound.volume);
             }
         }
     }
 
     fn renderThemeMode(self: *View, c: *ui.Context, allocator: std.mem.Allocator, value: *config.KeystrokeConfig) void {
         _ = self;
-        var index = themeIndex(value.keystroke_theme);
-        if (ui.segmented(c, &.{ "Light", "Dark", "System" }, &index)) {
-            const choice: []const u8 = switch (index) {
-                0 => "light",
-                1 => "dark",
-                else => "system",
-            };
+        var selected = themeIndex(value.keystroke_theme);
+        const labels = [_][]const u8{ "Light", "Dark", "System" };
+        const choices = [_][]const u8{ "light", "dark", "system" };
+        if (ui.segmented(c, &labels, &selected)) {
+            const choice = choices[selected];
             settings_model.setText(.{
                 .allocator = allocator,
                 .destination = &value.keystroke_theme,
                 .value = choice,
-            }) catch {};
+            }) catch return;
+            applyTheme(c, choice);
         }
     }
 
     fn renderFontList(self: *View, c: *ui.Context, allocator: std.mem.Allocator, value: *config.KeystrokeConfig, search: *ui.TextBuffer) void {
         _ = self;
-        renderPicker(c, allocator, &fonts, &value.font_family, search, struct {
-            fn choose(gpa: std.mem.Allocator, destination: *[]const u8, pick: []const u8) void {
-                settings_model.setText(.{ .allocator = gpa, .destination = destination, .value = pick }) catch {};
-            }
-        }.choose);
+        renderPicker(c, allocator, &fonts, &fonts, &value.font_family, search, null, 156);
     }
 
-    fn renderBubbleFontList(self: *View, c: *ui.Context, allocator: std.mem.Allocator, value: *config.KeystrokeConfig) void {
-        renderPicker(c, allocator, &fonts, &value.bubble.font_family, &self.bubble_font_search, struct {
-            fn choose(gpa: std.mem.Allocator, destination: *[]const u8, pick: []const u8) void {
-                settings_model.setText(.{ .allocator = gpa, .destination = destination, .value = pick }) catch {};
-            }
-        }.choose);
+    fn renderBubbleFontList(self: *View, c: *ui.Context, allocator: std.mem.Allocator, value: *config.KeystrokeConfig, search: *ui.TextBuffer) void {
+        _ = self;
+        renderPicker(c, allocator, &fonts, &fonts, &value.bubble.font_family, search, null, 156);
     }
 
     fn renderPackList(self: *View, c: *ui.Context, allocator: std.mem.Allocator, value: *config.KeystrokeConfig, search: *ui.TextBuffer) void {
         _ = self;
-        renderPicker(c, allocator, &packs, &value.sound.sound_pack, search, struct {
-            fn choose(gpa: std.mem.Allocator, destination: *[]const u8, pick: []const u8) void {
-                settings_model.setText(.{ .allocator = gpa, .destination = destination, .value = pick }) catch {};
-            }
-        }.choose);
+        var labels: [sound_packs.len][]const u8 = undefined;
+        var ids: [sound_packs.len][]const u8 = undefined;
+        for (sound_packs, 0..) |pack, index| {
+            labels[index] = pack.label;
+            ids[index] = pack.id;
+        }
+        renderPicker(c, allocator, &labels, &ids, &value.sound.sound_pack, search, 3, 120);
     }
 };
 
@@ -350,12 +365,56 @@ fn beginCard(c: *ui.Context) void {
     });
 }
 
-fn renderScaledValue(c: *ui.Context, label: []const u8, comptime fmt: []const u8, args: anytype, suffix: []const u8) void {
-    _ = suffix;
+fn renderScaledValue(c: *ui.Context, label: []const u8, comptime fmt: []const u8, args: anytype) void {
     ui.row(c, .{ .width = .fill, .justify = .space_between, .align_items = .center });
     defer ui.end(c);
     fieldLabel(c, label);
-    ui.textf(c, .{ .size = 12, .color = colors(c).text }, fmt, args);
+    ui.text(c, c.print(fmt, args), .{ .size = 12, .color = colors(c).text });
+}
+
+fn renderPercentSlider(c: *ui.Context, label: []const u8, value: *f64) void {
+    renderScaledValue(c, label, "{d:.0}%", .{value.* * 100.0});
+    var proxy: f32 = @floatCast(value.*);
+    if (ui.slider(c, &proxy, .{ .width = .fill, .min = 0, .max = 1, .label = label })) {
+        value.* = @floatCast(proxy);
+    }
+}
+
+fn renderPixelSlider(c: *ui.Context, label: []const u8, value: *f64, pixels_per_unit: f64) void {
+    renderScaledValue(c, label, "{d:.0}px", .{value.* * pixels_per_unit});
+    var proxy: f32 = @floatCast(value.*);
+    if (ui.slider(c, &proxy, .{ .width = .fill, .min = 0, .max = 1, .label = label })) {
+        value.* = @floatCast(proxy);
+    }
+}
+
+fn renderMultiplierSlider(c: *ui.Context, label: []const u8, value: *f64, min: f32, max: f32) void {
+    renderScaledValue(c, label, "{d:.1}x", .{value.*});
+    var proxy: f32 = @floatCast(value.*);
+    if (ui.slider(c, &proxy, .{ .width = .fill, .min = min, .max = max, .label = label })) {
+        value.* = @floatCast(proxy);
+    }
+}
+
+fn renderDurationSlider(c: *ui.Context, label: []const u8, value: *u64) void {
+    const seconds = @as(f64, @floatFromInt(value.*)) / 1000.0;
+    renderScaledValue(c, label, "{d:.1}s", .{seconds});
+    var proxy: f32 = @floatCast(seconds);
+    if (ui.slider(c, &proxy, .{ .width = .fill, .min = 0.5, .max = 10, .label = label })) {
+        const stepped = std.math.round(proxy * 2.0) / 2.0;
+        value.* = @intFromFloat(stepped * 1000.0);
+    }
+}
+
+fn renderVolumeSlider(c: *ui.Context, label: []const u8, value: *f32) void {
+    ui.row(c, .{ .width = .fill, .gap = 10, .align_items = .center });
+    defer ui.end(c);
+    ui.text(c, "<", .{ .size = 16, .color = colors(c).muted });
+    ui.column(c, .{ .width = .fill, .gap = 10 });
+    defer ui.end(c);
+    renderScaledValue(c, label, "{d:.0}%", .{value.* * 100.0});
+    _ = ui.slider(c, value, .{ .width = .fill, .min = 0, .max = 1, .label = label });
+    ui.text(c, ">", .{ .size = 16, .color = colors(c).muted });
 }
 
 fn renderPositionGrid(c: *ui.Context, selected: *config.Position) void {
@@ -373,35 +432,12 @@ fn renderPositionGrid(c: *ui.Context, selected: *config.Position) void {
                 .background = if (active) colors(c).selected else colors(c).field,
                 .border = if (active) colors(c).accent else colors(c).border,
             }, colors(c).hover);
-            if (it.clicked) selected.* = pos;
+            if (it.clicked) {
+                selected.* = pos;
+                c.changed = true;
+            }
             c.end();
         }
-    }
-}
-
-fn renderStepper(c: *ui.Context, label: []const u8, value: *usize, min: usize, max: usize) void {
-    ui.row(c, .{ .width = .fill, .justify = .space_between, .align_items = .center });
-    defer ui.end(c);
-    ui.text(c, label, .{ .size = 13, .color = colors(c).text });
-
-    ui.row(c, .{ .gap = 1, .align_items = .center });
-    defer ui.end(c);
-    if (ui.button(c, "-", .{ .width = .{ .px = 34 }, .size = 13 }).clicked) {
-        settings_model.setInt(.{ .value = value, .amount = value.* -| 1, .min = min, .max = max });
-    }
-    ui.column(c, .{
-        .width = .{ .px = 38 },
-        .height = .{ .px = 28 },
-        .background = colors(c).field,
-        .border = colors(c).border,
-        .radius = 4,
-        .align_items = .center,
-        .justify = .center,
-    });
-    ui.textf(c, .{ .size = 13, .color = colors(c).text }, "{d}", .{value.*});
-    c.end();
-    if (ui.button(c, "+", .{ .width = .{ .px = 34 }, .size = 13 }).clicked) {
-        settings_model.setInt(.{ .value = value, .amount = value.* + 1, .min = min, .max = max });
     }
 }
 
@@ -415,14 +451,9 @@ fn renderToggleRow(c: *ui.Context, label: []const u8, subtitle: []const u8, valu
     _ = ui.toggle(c, "", value);
 }
 
-fn renderSwitch(c: *ui.Context, label: []const u8, value: *bool) void {
-    ui.row(c, .{ .width = .fill, .align_items = .center, .justify = .space_between });
-    defer ui.end(c);
-    ui.text(c, label, .{ .size = 13, .weight = .medium, .color = colors(c).text });
-    _ = ui.toggle(c, "", value);
-}
-
-fn renderHotkeyRow(c: *ui.Context, label: []const u8, keys: []const u8) void {
+fn renderHotkeyRow(c: *ui.Context, label: []const u8, raw: []const u8) void {
+    var buffer: [64]u8 = undefined;
+    const keys = formatHotkey(buffer[0..], raw);
     ui.row(c, .{
         .width = .fill,
         .padding = .xy(14, 12),
@@ -440,11 +471,14 @@ fn renderHotkeyRow(c: *ui.Context, label: []const u8, keys: []const u8) void {
 fn renderPicker(
     c: *ui.Context,
     allocator: std.mem.Allocator,
-    items: []const []const u8,
+    labels: []const []const u8,
+    values: []const []const u8,
     destination: *[]const u8,
     search: *ui.TextBuffer,
-    choose: *const fn (std.mem.Allocator, *[]const u8, []const u8) void,
+    max_shown: ?usize,
+    scroll_height: f32,
 ) void {
+    std.debug.assert(labels.len == values.len);
     ui.column(c, .{
         .width = .fill,
         .background = colors(c).field,
@@ -454,38 +488,170 @@ fn renderPicker(
     });
     defer ui.end(c);
 
+    ui.scroll(c, .{
+        .width = .fill,
+        .height = .{ .px = scroll_height },
+        .gap = 4,
+    });
+    defer ui.end(c);
+
     var shown: usize = 0;
-    for (items) |item| {
-        if (!matches(item, search.text())) continue;
-        if (shown >= 3) break;
+    for (labels, values) |label, value| {
+        if (!matches(label, search.text())) continue;
+        if (max_shown) |limit| {
+            if (shown >= limit) break;
+        }
         shown += 1;
-        const active = std.mem.eql(u8, item, destination.*);
+        const active = std.mem.eql(u8, value, destination.*);
         const it = ui.pressable(c, .{
             .width = .fill,
             .padding = .xy(10, 8),
             .radius = 6,
             .background = if (active) colors(c).selected else colors(c).clear,
         }, colors(c).hover);
-        if (it.clicked) choose(allocator, destination, item);
+        if (it.clicked) {
+            chooseText(allocator, destination, value);
+            c.changed = true;
+        }
         ui.row(c, .{ .width = .fill, .justify = .space_between, .align_items = .center });
-        ui.text(c, item, .{ .size = 12, .color = colors(c).text });
-        if (active) ui.text(c, "✓", .{ .size = 12, .color = colors(c).text });
+        ui.text(c, label, .{ .size = 12, .color = colors(c).text });
         ui.end(c);
         c.end();
     }
+}
+
+fn chooseText(allocator: std.mem.Allocator, destination: *[]const u8, pick: []const u8) void {
+    settings_model.setText(.{ .allocator = allocator, .destination = destination, .value = pick }) catch {};
+}
+
+fn colorToUi(value: ?[]const u8, fallback: ui.Color) ui.Color {
+    const text = value orelse return fallback;
+    const rgb = icons.parseHexColor(text) orelse return fallback;
+    return .{
+        .r = @as(f32, @floatFromInt(rgb[0])) / 255.0,
+        .g = @as(f32, @floatFromInt(rgb[1])) / 255.0,
+        .b = @as(f32, @floatFromInt(rgb[2])) / 255.0,
+        .a = 1,
+    };
+}
+
+fn nextColor(current: ?[]const u8) ?[]const u8 {
+    const selected = current orelse return color_cycle[0];
+    for (color_cycle, 0..) |color, index| {
+        if (std.mem.eql(u8, color, selected)) {
+            if (index + 1 < color_cycle.len) return color_cycle[index + 1];
+            return null;
+        }
+    }
+    return color_cycle[0];
+}
+
+fn clearOptionalString(allocator: std.mem.Allocator, destination: *?[]const u8) void {
+    if (destination.*) |old| allocator.free(old);
+    destination.* = null;
+}
+
+fn renderColorRow(c: *ui.Context, allocator: std.mem.Allocator, label: []const u8, destination: *?[]const u8, fallback: ui.Color) void {
+    ui.row(c, .{ .width = .fill, .gap = 12, .align_items = .center, .justify = .space_between });
+    defer ui.end(c);
+    ui.text(c, label, .{ .size = 13, .color = colors(c).text });
+    ui.row(c, .{ .gap = 8, .align_items = .center });
+    defer ui.end(c);
+    ui.text(c, if (destination.*) |color| color else "Auto", .{ .size = 11, .color = colors(c).muted });
+    const swatch = ui.pressable(c, .{
+        .width = .{ .px = 56 },
+        .height = .{ .px = 24 },
+        .radius = 6,
+        .background = colorToUi(destination.*, fallback),
+        .border = colors(c).border,
+    }, colors(c).hover);
+    if (swatch.clicked) {
+        if (nextColor(destination.*)) |color| {
+            config.replaceOptionalString(allocator, destination, color) catch {};
+        } else {
+            clearOptionalString(allocator, destination);
+        }
+        c.changed = true;
+    }
+    c.end();
+    const reset = ui.button(c, "×", .{ .width = .{ .px = 28 }, .size = 13 });
+    if (reset.clicked) {
+        clearOptionalString(allocator, destination);
+        c.changed = true;
+    }
+}
+
+fn renderFolderRow(c: *ui.Context, allocator: std.mem.Allocator, destination: *?[]const u8) void {
+    ui.row(c, .{ .width = .fill, .gap = 8, .align_items = .center });
+    defer ui.end(c);
+    const label = destination.* orelse "No extra folder";
+    ui.text(c, label, .{ .size = 12, .color = colors(c).muted });
+    if (ui.button(c, "Choose folder...", .{ .size = 12 }).clicked) {
+        const home = std.c.getenv("HOME") orelse return;
+        const path = std.fs.path.join(allocator, &.{ std.mem.span(home), ".local/share/hibiki/sounds" }) catch return;
+        defer allocator.free(path);
+        config.replaceOptionalString(allocator, destination, path) catch {};
+        c.changed = true;
+    }
+    _ = ui.button(c, "?", .{ .width = .{ .px = 32 }, .size = 12 });
+}
+
+fn appendHotkeyPart(buffer: []u8, used: *usize, part: []const u8) void {
+    if (used.* >= buffer.len) return;
+    if (used.* > 0) {
+        const tail = buffer[used.*..];
+        if (tail.len < 3) return;
+        @memcpy(tail[0..3], " + ");
+        used.* += 3;
+    }
+    const available = buffer.len - used.*;
+    const count = @min(available, part.len);
+    @memcpy(buffer[used.*..][0..count], part[0..count]);
+    used.* += count;
+}
+
+fn modifierLabel(token: []const u8) []const u8 {
+    if (std.mem.eql(u8, token, "Control") or std.mem.eql(u8, token, "Primary")) return "Ctrl";
+    if (std.mem.eql(u8, token, "Shift")) return "Shift";
+    if (std.mem.eql(u8, token, "Alt")) return "Alt";
+    if (std.mem.eql(u8, token, "Super")) return "Super";
+    return token;
+}
+
+fn keyLabel(buffer: *[16]u8, raw: []const u8) []const u8 {
+    if (raw.len == 1 and std.ascii.isAlphabetic(raw[0])) {
+        buffer[0] = std.ascii.toUpper(raw[0]);
+        return buffer[0..1];
+    }
+    if (raw.len > buffer.len) return raw;
+    @memcpy(buffer[0..raw.len], raw);
+    return buffer[0..raw.len];
+}
+
+fn formatHotkey(buffer: []u8, raw: []const u8) []const u8 {
+    if (raw.len == 0) return "None";
+    var used: usize = 0;
+    var index: usize = 0;
+    while (index < raw.len and used < buffer.len) {
+        if (raw[index] == '<') {
+            const end = std.mem.indexOfScalarPos(u8, raw, index, '>') orelse break;
+            appendHotkeyPart(buffer, &used, modifierLabel(raw[index + 1 .. end]));
+            index = end + 1;
+            continue;
+        }
+        const start = index;
+        while (index < raw.len and raw[index] != '<') : (index += 1) {}
+        var key_buffer: [16]u8 = undefined;
+        appendHotkeyPart(buffer, &used, keyLabel(&key_buffer, raw[start..index]));
+    }
+    if (used == 0) return raw;
+    return buffer[0..used];
 }
 
 fn themeIndex(choice: []const u8) usize {
     if (std.mem.eql(u8, choice, "light")) return 0;
     if (std.mem.eql(u8, choice, "dark")) return 1;
     return 2;
-}
-
-fn hotkeyLabel(raw: []const u8) []const u8 {
-    if (std.mem.indexOf(u8, raw, "Shift") != null and std.mem.indexOf(u8, raw, "k") != null) return "Shift + Ctrl + K";
-    if (std.mem.indexOf(u8, raw, "p") != null) return "Ctrl + P";
-    if (std.mem.indexOf(u8, raw, "less") != null) return "Shift + <";
-    return raw;
 }
 
 fn matches(haystack: []const u8, needle: []const u8) bool {
@@ -512,13 +678,25 @@ test "theme mode maps to segmented indices" {
 }
 
 test "picker search is case insensitive" {
-    try std.testing.expect(matches("PragmaPro Mono Liga", "mono"));
-    try std.testing.expect(matches("HyperX Aqua", "aqua"));
-    try std.testing.expect(!matches("NK Cream", "panda"));
+    try std.testing.expect(matches("Adwaita Mono", "mono"));
+    try std.testing.expect(matches("CherryMX Blue - ABS keycaps", "aqua") == false);
+    try std.testing.expect(matches("CherryMX Blue - ABS keycaps", "abs"));
 }
 
 test "position grid is row major" {
     try std.testing.expectEqual(config.Position.top_left, positions[0]);
     try std.testing.expectEqual(config.Position.center, positions[4]);
     try std.testing.expectEqual(config.Position.bottom_right, positions[8]);
+}
+
+test "hotkey labels match Rust shortcuts" {
+    var buffer: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("Ctrl + B", formatHotkey(buffer[0..], "<Control>b"));
+    try std.testing.expectEqualStrings("Shift + Ctrl + B", formatHotkey(buffer[0..], "<Shift><Control>b"));
+    try std.testing.expectEqualStrings("Shift + Ctrl + T", formatHotkey(buffer[0..], "<Shift><Control>t"));
+}
+
+test "sound packs use installer labels" {
+    try std.testing.expectEqualStrings("cherrymx-blue-abs", sound_packs[0].id);
+    try std.testing.expectEqualStrings("CherryMX Blue - ABS keycaps", sound_packs[0].label);
 }
