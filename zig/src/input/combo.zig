@@ -7,6 +7,7 @@ pub const isModifier = keymap.isModifier;
 pub const max_displayed_keys = 50;
 pub const max_combo_codes = 12;
 pub const max_modifier_codes = 8;
+pub const max_word_chars = 256;
 
 pub const MergeAction = enum { extend, increment, new };
 
@@ -16,12 +17,17 @@ pub const Options = struct {
     max_combo_keys: usize = 4,
     max_keys: usize = 5,
     display_timeout_ns: u128 = 2_000_000_000,
+    unify_words: bool = false,
+    max_word_length: usize = 20,
+    backspace_edits_word: bool = false,
 
     pub fn validate(self: Options) void {
         std.debug.assert(self.max_combo_keys >= 2);
         std.debug.assert(self.max_combo_keys <= max_combo_codes);
         std.debug.assert(self.max_keys >= 1);
         std.debug.assert(self.max_keys <= max_displayed_keys);
+        std.debug.assert(self.max_word_length >= 1);
+        std.debug.assert(self.max_word_length <= max_word_chars);
     }
 };
 
@@ -32,6 +38,10 @@ pub const DisplayedKey = struct {
     last_active_ns: u128 = 0,
     is_held: bool = true,
     extendable: bool = true,
+    word: [max_word_chars]u8 = undefined,
+    word_len: usize = 0,
+    word_count: usize = 0,
+    word_last: ?u21 = null,
 };
 
 pub const MergeOptions = struct {
@@ -48,6 +58,7 @@ pub const AddEvent = struct {
     code: u16,
     is_repeat: bool,
     now_ns: u128,
+    char: ?u21 = null,
 };
 
 pub const RemoveEvent = struct {
@@ -96,6 +107,37 @@ fn modifierRank(code: u16) u8 {
     };
 }
 
+fn isWordSeparator(code: u16) bool {
+    return code == keymap.key_space or code == keymap.key_tab;
+}
+
+fn isWordBreak(code: u16) bool {
+    return isWordSeparator(code) or code == keymap.key_enter or code == keymap.key_kpenter;
+}
+
+fn isWordJoiner(codepoint: u21) bool {
+    return codepoint == '\'' or codepoint == 0x2019 or codepoint == '-' or codepoint == 0x2010;
+}
+
+fn isAlphabeticCodepoint(codepoint: u21) bool {
+    if (codepoint > 127) return true;
+    return std.ascii.isAlphabetic(@intCast(codepoint));
+}
+
+fn canExtendWord(last: ?u21, codepoint: u21) bool {
+    if (isAlphabeticCodepoint(codepoint)) return true;
+    if (!isWordJoiner(codepoint)) return false;
+    if (last) |previous| return isAlphabeticCodepoint(previous);
+    return false;
+}
+
+fn wordLastCodepoint(text: []const u8) ?u21 {
+    if (text.len == 0) return null;
+    var start = text.len - 1;
+    while (start > 0 and (text[start] & 0xc0) == 0x80) start -= 1;
+    return std.unicode.utf8Decode(text[start..]) catch null;
+}
+
 pub const Tracker = struct {
     options: Options,
     entries: [max_displayed_keys]DisplayedKey = undefined,
@@ -131,6 +173,130 @@ pub const Tracker = struct {
         return self.held_modifiers[0..self.held_modifier_count];
     }
 
+    pub fn updateOptions(self: *Tracker, options: Options) void {
+        options.validate();
+        const behavior_changed = self.options.separate_duplicate_keys != options.separate_duplicate_keys or
+            self.options.combine_modifier_keys != options.combine_modifier_keys or
+            self.options.unify_words != options.unify_words or
+            self.options.backspace_edits_word != options.backspace_edits_word;
+        self.options = options;
+        if (behavior_changed) self.clear();
+    }
+
+    pub fn wordText(self: *const Tracker, index: usize) ?[]const u8 {
+        std.debug.assert(index < self.entry_count);
+        const entry = &self.entries[index];
+        if (entry.word_len == 0) return null;
+        return entry.word[0..entry.word_len];
+    }
+
+    fn hasCommandModifier(self: *const Tracker) bool {
+        for (self.held_modifiers[0..self.held_modifier_count]) |code| {
+            if (code == keymap.key_leftctrl or code == keymap.key_rightctrl or
+                code == keymap.key_leftalt or code == keymap.key_rightalt or
+                code == keymap.key_leftmeta or code == keymap.key_rightmeta) return true;
+        }
+        return false;
+    }
+
+    fn closeWord(self: *Tracker, now_ns: u128) void {
+        if (self.entry_count == 0) return;
+        const last = &self.entries[self.entry_count - 1];
+        if (last.word_len == 0) return;
+        last.extendable = false;
+        last.last_active_ns = now_ns;
+        self.revision += 1;
+    }
+
+    fn pushWord(self: *Tracker, codepoint: u21, now_ns: u128) void {
+        while (self.entry_count >= self.options.max_keys) self.removeAt(0);
+        const entry = &self.entries[self.entry_count];
+        entry.* = .{};
+        const width = std.unicode.utf8Encode(codepoint, entry.word[0..4]) catch return;
+        entry.word_len = width;
+        entry.word_count = 1;
+        entry.word_last = codepoint;
+        entry.last_active_ns = now_ns;
+        entry.is_held = false;
+        self.entry_count += 1;
+        self.revision += 1;
+    }
+
+    fn appendWord(self: *Tracker, codepoint: u21, now_ns: u128) bool {
+        if (self.entry_count == 0) {
+            self.pushWord(codepoint, now_ns);
+            return true;
+        }
+        const last = &self.entries[self.entry_count - 1];
+        if (last.word_len == 0 or !last.extendable) {
+            self.pushWord(codepoint, now_ns);
+            return true;
+        }
+        if (!canExtendWord(last.word_last, codepoint)) return false;
+        if (last.word_count >= self.options.max_word_length) {
+            self.closeWord(now_ns);
+            self.pushWord(codepoint, now_ns);
+            return true;
+        }
+        var encoded: [4]u8 = undefined;
+        const width = std.unicode.utf8Encode(codepoint, &encoded) catch return false;
+        if (last.word_len + width > last.word.len) {
+            self.closeWord(now_ns);
+            self.pushWord(codepoint, now_ns);
+            return true;
+        }
+        @memcpy(last.word[last.word_len..][0..width], encoded[0..width]);
+        last.word_len += width;
+        last.word_count += 1;
+        last.word_last = codepoint;
+        last.last_active_ns = now_ns;
+        self.revision += 1;
+        return true;
+    }
+
+    fn tryUnify(self: *Tracker, event: AddEvent) bool {
+        if (self.hasCommandModifier()) return false;
+        if (event.code == keymap.key_backspace) {
+            if (self.options.backspace_edits_word) return self.unifyBackspace(event.now_ns);
+            self.closeWord(event.now_ns);
+            return false;
+        }
+        if (isWordBreak(event.code)) {
+            self.closeWord(event.now_ns);
+            return isWordSeparator(event.code);
+        }
+        const codepoint = event.char orelse return false;
+        if (codepoint == ' ' or codepoint == '\t' or codepoint == '\n' or codepoint == '\r') {
+            self.closeWord(event.now_ns);
+            return true;
+        }
+        if (!self.appendWord(codepoint, event.now_ns)) {
+            self.closeWord(event.now_ns);
+            return false;
+        }
+        return true;
+    }
+
+    fn unifyBackspace(self: *Tracker, now_ns: u128) bool {
+        if (self.entry_count == 0) return false;
+        const index = self.entry_count - 1;
+        const last = &self.entries[index];
+        if (last.word_len == 0) return false;
+        const codepoint = last.word_last orelse return false;
+        const width = std.unicode.utf8CodepointSequenceLength(codepoint) catch 1;
+        if (width > last.word_len) return false;
+        last.word_len -= width;
+        last.word_count -= 1;
+        last.last_active_ns = now_ns;
+        if (last.word_count == 0) {
+            self.removeAt(index);
+        } else {
+            last.word_last = wordLastCodepoint(last.word[0..last.word_len]);
+        }
+        self.revision += 1;
+        return true;
+    }
+
     pub fn addKey(self: *Tracker, event: AddEvent) void {
         if (isModifier(event.code)) {
             self.holdModifier(event.code);
@@ -138,11 +304,16 @@ pub const Tracker = struct {
         }
 
         if (event.is_repeat) {
+            if (self.options.unify_words and isWordSeparator(event.code)) {
+                self.closeWord(event.now_ns);
+                return;
+            }
             self.refreshRepeat(event);
             return;
         }
 
         self.removeExpired(event.now_ns);
+        if (self.options.unify_words and self.tryUnify(event)) return;
         var combo_buffer: [max_modifier_codes + 1]u16 = undefined;
         const combo = self.currentCombo(event.code, &combo_buffer);
 
@@ -546,4 +717,51 @@ test "clear resets held modifiers and displayed entries" {
     tracker.clear();
     try std.testing.expectEqual(@as(usize, 0), tracker.displayed().len);
     try std.testing.expectEqual(@as(usize, 0), tracker.heldModifiers().len);
+}
+
+test "unify words groups typed characters until a separator" {
+    var tracker = Tracker.init(.{ .unify_words = true });
+    tracker.addKey(.{ .code = key_a, .is_repeat = false, .now_ns = 1, .char = 'a' });
+    tracker.addKey(.{ .code = key_b, .is_repeat = false, .now_ns = 2, .char = 'b' });
+    try std.testing.expectEqualStrings("ab", tracker.wordText(0).?);
+
+    tracker.addKey(.{ .code = keymap.key_space, .is_repeat = false, .now_ns = 3 });
+    try std.testing.expectEqualStrings("ab", tracker.wordText(0).?);
+    try std.testing.expect(!tracker.displayed()[0].extendable);
+
+    tracker.addKey(.{ .code = key_c, .is_repeat = false, .now_ns = 4, .char = 'c' });
+    try std.testing.expectEqual(@as(usize, 2), tracker.entry_count);
+    try std.testing.expectEqualStrings("c", tracker.wordText(1).?);
+}
+
+test "word text stays stable after stack reuse" {
+    var tracker = Tracker.init(.{ .unify_words = true });
+    tracker.addKey(.{ .code = key_a, .is_repeat = false, .now_ns = 1, .char = 'a' });
+    tracker.addKey(.{ .code = key_b, .is_repeat = false, .now_ns = 2, .char = 'b' });
+    const word = tracker.wordText(0).?;
+
+    var noise: [512]u8 = undefined;
+    @memset(&noise, 0xaa);
+    std.mem.doNotOptimizeAway(&noise);
+
+    try std.testing.expectEqualStrings("ab", word);
+}
+
+test "unify words keeps punctuation as key pills" {
+    var tracker = Tracker.init(.{ .unify_words = true });
+    tracker.addKey(.{ .code = key_a, .is_repeat = false, .now_ns = 1, .char = 'a' });
+    tracker.addKey(.{ .code = keymap.key_dot, .is_repeat = false, .now_ns = 2, .char = '.' });
+    try std.testing.expectEqual(@as(usize, 2), tracker.entry_count);
+    try std.testing.expectEqualStrings("a", tracker.wordText(0).?);
+    try std.testing.expectEqualSlices(u16, &[_]u16{keymap.key_dot}, tracker.comboKeys(1));
+}
+
+test "unify words backspace edits the current word when enabled" {
+    var tracker = Tracker.init(.{ .unify_words = true, .backspace_edits_word = true });
+    tracker.addKey(.{ .code = key_a, .is_repeat = false, .now_ns = 1, .char = 'a' });
+    tracker.addKey(.{ .code = key_b, .is_repeat = false, .now_ns = 2, .char = 'b' });
+    tracker.addKey(.{ .code = keymap.key_backspace, .is_repeat = false, .now_ns = 3 });
+    try std.testing.expectEqualStrings("a", tracker.wordText(0).?);
+    tracker.addKey(.{ .code = keymap.key_backspace, .is_repeat = false, .now_ns = 4 });
+    try std.testing.expectEqual(@as(usize, 0), tracker.entry_count);
 }
