@@ -28,4 +28,5 @@ test {
     _ = @import("ui/icons.zig");
     _ = @import("ui/launcher.zig");
     _ = @import("ui/settings_model.zig");
+    _ = @import("ui/offscreen_tests.zig");
 }

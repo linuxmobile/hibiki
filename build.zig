@@ -38,6 +38,9 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("zig/src/tests.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{
+            .{ .name = "nanoui", .module = nanoui_dep.module("nanoui") },
+        },
     });
     const unit_tests = b.addTest(.{ .root_module = test_module });
     unit_tests.root_module.link_libc = true;
