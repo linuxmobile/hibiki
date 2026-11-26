@@ -12,4 +12,5 @@ test {
     _ = @import("domain/events.zig");
     _ = @import("domain/audio.zig");
     _ = @import("domain/config.zig");
+    _ = @import("domain/config_loader.zig");
 }
