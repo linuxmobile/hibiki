@@ -124,8 +124,7 @@ pub const Tracker = struct {
 
     pub fn comboKeys(self: *const Tracker, index: usize) []const u16 {
         std.debug.assert(index < self.entry_count);
-        const entry = self.entries[index];
-        return entry.keys[0..entry.keys_len];
+        return self.entries[index].keys[0..self.entries[index].keys_len];
     }
 
     pub fn heldModifiers(self: *const Tracker) []const u16 {
@@ -268,8 +267,10 @@ pub const Tracker = struct {
         std.debug.assert(keys.len <= max_combo_codes);
         const extendable = self.entries[self.entry_count - 1].extendable;
         const entry = &self.entries[self.entry_count - 1];
+        var copied_keys: [max_combo_codes]u16 = undefined;
+        @memcpy(copied_keys[0..keys.len], keys);
         entry.* = .{};
-        @memcpy(entry.keys[0..keys.len], keys);
+        @memcpy(entry.keys[0..keys.len], copied_keys[0..keys.len]);
         entry.keys_len = keys.len;
         entry.count = count;
         entry.last_active_ns = now_ns;

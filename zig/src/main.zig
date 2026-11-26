@@ -2,9 +2,13 @@
 const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
+const combo = @import("input/combo.zig");
+const bubble_model = @import("ui/bubble_model.zig");
 
 const AppState = struct {
-    fn view(_: *AppState, c: *ui.Context) void {
+    tracker: combo.Tracker = combo.Tracker.init(.{}),
+
+    fn view(self: *AppState, c: *ui.Context) void {
         ui.column(c, .{
             .width = .fill,
             .height = .fill,
@@ -13,7 +17,29 @@ const AppState = struct {
             .gap = 8,
         });
         defer ui.end(c);
-        ui.text(c, "Hibiki", .{ .size = 32, .weight = .semibold });
+
+        const allocator = c.alloc();
+        const entries = self.tracker.displayed();
+        if (entries.len == 0) {
+            ui.text(c, "Hibiki", .{ .size = 32, .weight = .semibold });
+            return;
+        }
+
+        for (0..entries.len) |index| {
+            const label = bubble_model.comboLabel(allocator, &self.tracker, index) catch continue;
+            defer allocator.free(label);
+            ui.card(c, .{
+                .padding = .{ .top = 8, .right = 12, .bottom = 8, .left = 12 },
+                .background = c.theme.surface,
+                .radius = 10,
+            });
+            ui.text(c, label, .{
+                .size = 20,
+                .weight = .semibold,
+                .color = c.theme.text,
+            });
+            ui.end(c);
+        }
     }
 };
 
