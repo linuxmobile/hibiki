@@ -195,7 +195,6 @@ const AppState = struct {
     feedback_window: ?*nanoui.Window = null,
     passthrough_done: [3]bool = .{ false, false, false },
     passthrough_pending: bool = false,
-    settings_text_focused: bool = false,
     keystroke_geometry: overlay.Geometry = .{},
     bubble_geometry: overlay.Geometry = .{},
     gtk_shell: ?ui.Color = null,
@@ -552,11 +551,6 @@ const AppState = struct {
         defer ui.end(c);
 
         if (self.show_settings) {
-            const text_focused = c.focus_is_text;
-            if (text_focused != self.settings_text_focused) {
-                self.settings_text_focused = text_focused;
-                self.updateInputGrab();
-            }
             self.renderSettings(c);
             return;
         }
@@ -684,9 +678,10 @@ const AppState = struct {
 
     fn updateInputGrab(self: *AppState) void {
         self.runtime.setGrabbed(
-            self.router.capture == .active and
+            self.mode.mode == .bubble and
+                self.router.capture == .active and
                 self.router.focus == .focused and
-                (!self.show_settings or !self.settings_text_focused) and
+                !self.show_settings and
                 !self.launcherVisible(),
         );
     }
@@ -836,7 +831,6 @@ const AppState = struct {
     fn commitSettings(self: *AppState) void {
         self.settings_view.close_requested = false;
         self.show_settings = false;
-        self.settings_text_focused = false;
         self.saveConfig();
         self.applyConfig();
         if (self.window) |window| window.hide();
@@ -1000,18 +994,37 @@ test "mode switch hides the launcher but not settings" {
     try std.testing.expect(!state.hidesMainOnModeSwitch());
 }
 
-test "focused settings text releases the input grab" {
+test "only focused bubble mode grabs the keyboard" {
     var state = try testState(std.testing.allocator, false);
     defer std.testing.allocator.destroy(state.runtime);
 
-    _ = state.mode.switchTo(.keystroke);
     state.updateInputGrab();
     try std.testing.expect(state.runtime.grab.load(.acquire));
 
-    state.show_settings = true;
-    state.settings_text_focused = true;
+    _ = state.mode.switchTo(.keystroke);
     state.updateInputGrab();
     try std.testing.expect(!state.runtime.grab.load(.acquire));
+
+    _ = state.mode.switchTo(.bubble);
+    state.updateInputGrab();
+    try std.testing.expect(state.runtime.grab.load(.acquire));
+
+    state.router.focus = .unfocused;
+    state.updateInputGrab();
+    try std.testing.expect(!state.runtime.grab.load(.acquire));
+}
+
+test "open settings always releases the input grab" {
+    var state = try testState(std.testing.allocator, false);
+    defer std.testing.allocator.destroy(state.runtime);
+
+    state.show_settings = true;
+    state.updateInputGrab();
+    try std.testing.expect(!state.runtime.grab.load(.acquire));
+
+    state.show_settings = false;
+    state.updateInputGrab();
+    try std.testing.expect(state.runtime.grab.load(.acquire));
 }
 
 test "unfocused bubble mode keeps settings open and tracks keystrokes" {
@@ -1027,8 +1040,8 @@ test "unfocused bubble mode keeps settings open and tracks keystrokes" {
     state.router.focus = .unfocused;
 
     _ = state.mode.switchTo(.keystroke);
-    state.settings_text_focused = false;
     state.updateInputGrab();
+    try std.testing.expect(!state.runtime.grab.load(.acquire));
 
     try std.testing.expectEqual(@as(usize, 0), state.tracker.displayed().len);
     state.processSignal(.{ .code = keymap.key_a, .kind = .pressed }, 1_000_000_000);
