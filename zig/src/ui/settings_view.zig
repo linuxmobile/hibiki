@@ -29,7 +29,7 @@ fn colors(c: *ui.Context) Palette {
         .sidebar = theme.background,
         .surface = theme.surface,
         .hover = theme.surface_hover,
-        .selected = theme.surface_hover,
+        .selected = theme.accent.alpha(0.22),
         .field = theme.surface_hover,
         .border = theme.border,
         .text = theme.text,
@@ -39,25 +39,6 @@ fn colors(c: *ui.Context) Palette {
         .clear = .{ .a = 0 },
     };
 }
-
-const fonts = [_][]const u8{
-    "Adwaita Mono",
-    "Adwaita Sans",
-    "Berkeley Mono",
-    "DejaVu Sans",
-    "DejaVu Sans Mono",
-    "DejaVu Serif",
-    "JetBrains Mono",
-    "Liberation Mono",
-    "Liberation Sans",
-    "Liberation Serif",
-    "Noto Sans",
-    "Noto Sans Mono",
-    "Noto Serif",
-    "Sans",
-    "Serif",
-    "Monospace",
-};
 
 const SoundPack = struct {
     id: []const u8,
@@ -95,6 +76,7 @@ pub fn applyTheme(c: *ui.Context, choice: []const u8) void {
 }
 
 pub const View = struct {
+    fonts: []const []const u8 = &.{},
     page: Page = .keystrokes,
     close_requested: bool = false,
     font_search: ui.TextBuffer = .{},
@@ -179,6 +161,7 @@ pub const View = struct {
                 ui.column(c, .{ .width = .fill, .gap = 24 });
                 defer ui.end(c);
                 fieldLabel(c, "TYPOGRAPHY");
+                renderScaledValue(c, "ACTIVE FONT", "{s}", .{value.font_family});
                 _ = ui.textField(c, &self.font_search, .{
                     .placeholder = "Search fonts...",
                     .width = .fill,
@@ -239,6 +222,7 @@ pub const View = struct {
                 ui.column(c, .{ .width = .fill, .gap = 24 });
                 defer ui.end(c);
                 fieldLabel(c, "TYPOGRAPHY");
+                renderScaledValue(c, "ACTIVE FONT", "{s}", .{value.bubble.font_family});
                 _ = ui.textField(c, &self.bubble_font_search, .{
                     .placeholder = "Search fonts...",
                     .width = .fill,
@@ -324,13 +308,11 @@ pub const View = struct {
     }
 
     fn renderFontList(self: *View, c: *ui.Context, allocator: std.mem.Allocator, value: *config.KeystrokeConfig, search: *ui.TextBuffer) void {
-        _ = self;
-        renderPicker(c, allocator, &fonts, &fonts, &value.font_family, search, null, 156);
+        renderPicker(c, allocator, self.fonts, self.fonts, &value.font_family, search, null, 156);
     }
 
     fn renderBubbleFontList(self: *View, c: *ui.Context, allocator: std.mem.Allocator, value: *config.KeystrokeConfig, search: *ui.TextBuffer) void {
-        _ = self;
-        renderPicker(c, allocator, &fonts, &fonts, &value.bubble.font_family, search, null, 156);
+        renderPicker(c, allocator, self.fonts, self.fonts, &value.bubble.font_family, search, null, 156);
     }
 
     fn renderPackList(self: *View, c: *ui.Context, allocator: std.mem.Allocator, value: *config.KeystrokeConfig, search: *ui.TextBuffer) void {
@@ -514,7 +496,8 @@ fn renderPicker(
             c.changed = true;
         }
         ui.row(c, .{ .width = .fill, .justify = .space_between, .align_items = .center });
-        ui.text(c, label, .{ .size = 12, .color = colors(c).text });
+        ui.text(c, label, .{ .size = 12, .color = if (active) colors(c).accent else colors(c).text });
+        if (active) ui.text(c, "✓", .{ .size = 12, .weight = .bold, .color = colors(c).accent });
         ui.end(c);
         c.end();
     }

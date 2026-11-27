@@ -1,6 +1,7 @@
 //! Unit test entry point for the Zig port.
 
 test {
+    _ = @import("main.zig");
     _ = @import("compositor/mod.zig");
     _ = @import("compositor/hyprland.zig");
     _ = @import("compositor/sway.zig");
@@ -33,6 +34,8 @@ test {
     _ = @import("ui/launcher_view.zig");
     _ = @import("ui/settings_model.zig");
     _ = @import("ui/settings_view.zig");
+    _ = @import("ui/font_families.zig");
+    _ = @import("ui/pointer_passthrough.zig");
     _ = @import("ui/offscreen_tests.zig");
     _ = @import("app_runtime.zig");
     _ = @import("services/tray.zig");

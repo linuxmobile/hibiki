@@ -65,7 +65,7 @@ pub const Engine = struct {
                     .state_changed = .{ .capture = self.toggleCapture(), .focus = self.focus },
                 },
                 .toggle_focus => {
-                    if (!options.enable_focus_toggle) return .{
+                    if (!options.enable_focus_toggle or options.mode != .bubble) return .{
                         .dispatch = .{ .code = options.code, .pressed = options.pressed },
                     };
                     return .{
@@ -217,13 +217,27 @@ test "pause and focus shortcuts change engine state" {
         else => try std.testing.expect(false),
     }
 
-    const unfocused = engine.process(.{
+    const keystroke_b = engine.process(.{
         .code = @import("../input/keymap.zig").key_b,
         .pressed = true,
         .enable_focus_toggle = true,
         .mode = .keystroke,
     });
-    switch (unfocused) {
+    switch (keystroke_b) {
+        .dispatch => |event| try std.testing.expectEqual(@import("../input/keymap.zig").key_b, event.code),
+        else => try std.testing.expect(false),
+    }
+    try std.testing.expectEqual(FocusState.focused, engine.focus);
+
+    engine.resetHotkeyState();
+    _ = engine.hotkeys.process(@import("../input/keymap.zig").key_leftctrl, true);
+    const bubble_b = engine.process(.{
+        .code = @import("../input/keymap.zig").key_b,
+        .pressed = true,
+        .enable_focus_toggle = true,
+        .mode = .bubble,
+    });
+    switch (bubble_b) {
         .state_changed => |changed| try std.testing.expectEqual(FocusState.unfocused, changed.focus),
         else => try std.testing.expect(false),
     }

@@ -5,6 +5,8 @@ const ui = nanoui.ui;
 const combo = @import("input/combo.zig");
 const config = @import("domain/config.zig");
 const settings_view = @import("ui/settings_view.zig");
+const font_families = @import("ui/font_families.zig");
+const pointer_passthrough = @import("ui/pointer_passthrough.zig");
 const mode_model = @import("ui/mode.zig");
 const overlay = @import("ui/overlay.zig");
 const keystroke_pills = @import("ui/keystroke_pills.zig");
@@ -12,6 +14,8 @@ const gtk_theme = @import("ui/gtk_theme.zig");
 const launcher = @import("ui/launcher.zig");
 const launcher_view = @import("ui/launcher_view.zig");
 const routing = @import("services/routing.zig");
+const keymap = @import("input/keymap.zig");
+const states = @import("domain/state.zig");
 const app_runtime = @import("app_runtime.zig");
 const evdev = @import("input/evdev.zig");
 const XkbState = @import("input/xkb.zig").XkbState;
@@ -182,12 +186,16 @@ const AppState = struct {
     tracker: combo.Tracker = combo.Tracker.init(.{}),
     show_settings: bool = false,
     actions: *tray_mod.ActionQueue,
+    font_list: font_families.List = .{},
     settings_view: settings_view.View = .{},
     app: ?*nanoui.App = null,
     window: ?*nanoui.Window = null,
     keystroke_window: ?*nanoui.Window = null,
     bubble_window: ?*nanoui.Window = null,
     feedback_window: ?*nanoui.Window = null,
+    passthrough_done: [3]bool = .{ false, false, false },
+    passthrough_pending: bool = false,
+    settings_text_focused: bool = false,
     keystroke_geometry: overlay.Geometry = .{},
     bubble_geometry: overlay.Geometry = .{},
     gtk_shell: ?ui.Color = null,
@@ -229,6 +237,10 @@ const AppState = struct {
         }
         const xkb = try XkbState.init(allocator, value.keyboard_layout);
 
+        var font_list = font_families.load(allocator, io);
+        errdefer font_list.deinit(allocator);
+        font_families.registerOpenTypeFaces(allocator, io);
+
         return .{
             .allocator = allocator,
             .io = io,
@@ -241,6 +253,8 @@ const AppState = struct {
             .compositor = compositor_mod.detect(compositor_mod.DetectionEnv.fromGlobal(environ)),
             .bubbles = mode_model.BubbleController.init(value.display_timeout_ms),
             .actions = actions,
+            .font_list = font_list,
+            .settings_view = .{ .fonts = font_list.items },
             .theme = themeFrom(&value),
         };
     }
@@ -248,6 +262,7 @@ const AppState = struct {
     fn deinit(self: *AppState) void {
         self.signals.deinit(self.allocator);
         self.settings_view.deinit();
+        self.font_list.deinit(self.allocator);
         self.xkb.deinit();
         self.runtime.deinit();
         self.allocator.destroy(self.runtime);
@@ -378,12 +393,14 @@ const AppState = struct {
             if (!self.keystroke_geometry.eql(keystroke)) {
                 window.close();
                 self.keystroke_window = null;
+                self.passthrough_done[0] = false;
             }
         }
         if (self.bubble_window) |window| {
             if (!self.bubble_geometry.eql(bubble)) {
                 window.close();
                 self.bubble_window = null;
+                self.passthrough_done[1] = false;
             }
         }
         try self.ensureOverlayWindows();
@@ -393,8 +410,8 @@ const AppState = struct {
     fn onLauncherAction(ctx: *anyopaque, action: launcher.LauncherAction) void {
         const self: *AppState = @ptrCast(@alignCast(ctx));
         switch (action) {
-            .keystroke_mode => self.selectMode(.keystroke),
-            .bubble_mode => self.selectMode(.bubble),
+            .keystroke_mode => _ = self.selectMode(.keystroke),
+            .bubble_mode => _ = self.selectMode(.bubble),
             .settings => {
                 self.show_settings = true;
                 self.updateInputGrab();
@@ -413,19 +430,26 @@ const AppState = struct {
         nanoui.App.after(1500, @ptrCast(self), syncFeedbackExpired);
     }
 
-    fn selectMode(self: *AppState, mode: config.DisplayMode) void {
+    fn hidesMainOnModeSwitch(self: *const AppState) bool {
+        return !self.show_settings;
+    }
+
+    fn selectMode(self: *AppState, mode: config.DisplayMode) bool {
+        const hide_main = self.hidesMainOnModeSwitch();
         const changed = self.mode.switchTo(mode);
-        self.show_settings = false;
-        if (self.window) |window| window.hide();
+        if (hide_main) {
+            if (self.window) |window| window.hide();
+        }
         if (changed) {
             self.syncOverlays(nowNs(self.io));
             self.showFeedback(
                 if (mode == .keystroke) "Keystroke Mode" else "Bubble Mode",
                 nowNs(self.io),
             );
-            return;
+            return hide_main;
         }
         self.syncOverlays(nowNs(self.io));
+        return hide_main;
     }
 
     fn trayMenu(self: *AppState) [9]nanoui.MenuItem {
@@ -482,9 +506,9 @@ const AppState = struct {
                 self.show_settings = false;
                 self.ensureWindow() catch {};
             },
-            .keystroke_mode => self.selectMode(.keystroke),
-            .bubble_mode => self.selectMode(.bubble),
-            .toggle_mode => self.selectMode(self.mode.toggle()),
+            .keystroke_mode => _ = self.selectMode(.keystroke),
+            .bubble_mode => _ = self.selectMode(.bubble),
+            .toggle_mode => _ = self.selectMode(self.mode.toggle()),
             .toggle_sound => {
                 self.config.sound.enabled = !self.config.sound.enabled;
                 self.repository.save(&self.config) catch {};
@@ -526,6 +550,11 @@ const AppState = struct {
         defer ui.end(c);
 
         if (self.show_settings) {
+            const text_focused = c.focus_is_text;
+            if (text_focused != self.settings_text_focused) {
+                self.settings_text_focused = text_focused;
+                self.updateInputGrab();
+            }
             self.renderSettings(c);
             return;
         }
@@ -535,6 +564,33 @@ const AppState = struct {
         });
     }
 
+    fn applyPassthroughOnMain(ctx: ?*anyopaque) callconv(.c) void {
+        const self: *AppState = @ptrCast(@alignCast(ctx orelse return));
+        self.passthrough_pending = false;
+        self.applyOverlayPassthrough();
+    }
+
+    fn scheduleOverlayPassthrough(self: *AppState) void {
+        if (self.passthrough_pending) return;
+        if (self.passthrough_done[0] and self.passthrough_done[1] and self.passthrough_done[2]) return;
+        self.passthrough_pending = true;
+        if (!nanoui.App.onMain(@ptrCast(self), applyPassthroughOnMain)) {
+            self.passthrough_pending = false;
+        }
+    }
+
+    fn applyOverlayPassthrough(self: *AppState) void {
+        if (!self.passthrough_done[0]) {
+            self.passthrough_done[0] = pointer_passthrough.apply(self.keystroke_window);
+        }
+        if (!self.passthrough_done[1]) {
+            self.passthrough_done[1] = pointer_passthrough.apply(self.bubble_window);
+        }
+        if (!self.passthrough_done[2]) {
+            self.passthrough_done[2] = pointer_passthrough.apply(self.feedback_window);
+        }
+    }
+
     fn keystrokeView(self: *AppState, c: *ui.Context) void {
         const now_ns = nowNs(self.io);
         const entries = self.tracker.displayed();
@@ -542,6 +598,7 @@ const AppState = struct {
             _ = nanoui.App.onMain(@ptrCast(self), syncExpired);
             return;
         }
+        self.scheduleOverlayPassthrough();
         c.frameIn(0.05);
         keystroke_pills.renderKeystrokes(c, c.alloc(), &self.tracker, .{
             .position = self.config.position,
@@ -565,6 +622,7 @@ const AppState = struct {
             _ = nanoui.App.onMain(@ptrCast(self), syncExpired);
             return;
         }
+        self.scheduleOverlayPassthrough();
         c.frameIn(0.05);
         keystroke_pills.renderBubbles(c, c.alloc(), entries, .{
             .position = self.config.bubble.position,
@@ -581,6 +639,7 @@ const AppState = struct {
 
     fn feedbackView(self: *AppState, c: *ui.Context) void {
         const text = self.feedback_text orelse return;
+        self.scheduleOverlayPassthrough();
         c.frameIn(0.05);
         ui.column(c, .{
             .width = .fill,
@@ -621,10 +680,9 @@ const AppState = struct {
 
     fn updateInputGrab(self: *AppState) void {
         self.runtime.setGrabbed(
-            self.mode.mode == .bubble and
-                self.router.capture == .active and
+            self.router.capture == .active and
                 self.router.focus == .focused and
-                !self.show_settings and
+                (!self.show_settings or !self.settings_text_focused) and
                 !self.launcherVisible(),
         );
     }
@@ -660,6 +718,36 @@ const AppState = struct {
         if (show_feedback) requestWindowFrame(feedback_window);
     }
 
+    fn handleHotkeyResult(
+        self: *AppState,
+        result: routing.RoutingResult,
+        previous_capture: states.CaptureState,
+        now_ns: u128,
+    ) bool {
+        switch (result) {
+            .switch_mode => |target| {
+                _ = self.selectMode(target);
+                self.router.resetHotkeyState();
+                return true;
+            },
+            .state_changed => {
+                self.paused = self.router.capture == .paused;
+                const text: []const u8 =
+                    if (previous_capture == .paused and self.router.capture == .active)
+                        "Resumed"
+                    else switch (self.router.capture) {
+                        .paused => "Paused",
+                        .active => if (self.router.focus == .focused) "Focused" else "Unfocused",
+                    };
+                self.updateInputGrab();
+                self.showFeedback(text, now_ns);
+                self.refreshTray();
+                return true;
+            },
+            else => return false,
+        }
+    }
+
     fn processSignal(self: *AppState, signal: evdev.KeySignal, now_ns: u128) void {
         const pressed = signal.kind == .pressed;
         if (pressed and !signal.is_repeat) {
@@ -682,28 +770,10 @@ const AppState = struct {
             };
             if (is_hotkey) return;
         }
+        if (self.handleHotkeyResult(result, previous_capture, now_ns)) return;
         switch (result) {
-            .switch_mode => |target| {
-                self.selectMode(target);
-                self.router.resetHotkeyState();
-            },
-            .state_changed => {
-                self.paused = self.router.capture == .paused;
-                const text: []const u8 =
-                    if (previous_capture == .paused and self.router.capture == .active)
-                        "Resumed"
-                    else switch (self.router.capture) {
-                        .paused => "Paused",
-                        .active => if (self.router.focus == .focused) "Focused" else "Unfocused",
-                    };
-                self.updateInputGrab();
-                self.showFeedback(text, now_ns);
-                self.refreshTray();
-            },
-            .ignored => {},
             .dispatch => {
                 if (self.launcherVisible()) return;
-                if (self.router.capture != .active or self.router.focus != .focused) return;
                 if (self.mode.mode == .bubble) {
                     if (pressed) {
                         self.bubbles.processKey(&self.xkb, signal.code, signal.is_repeat, now_ns);
@@ -721,6 +791,7 @@ const AppState = struct {
                     self.tracker.releaseKey(.{ .code = signal.code, .now_ns = now_ns });
                 }
             },
+            else => {},
         }
     }
 
@@ -761,6 +832,7 @@ const AppState = struct {
     fn commitSettings(self: *AppState) void {
         self.settings_view.close_requested = false;
         self.show_settings = false;
+        self.settings_text_focused = false;
         self.saveConfig();
         self.applyConfig();
         if (self.window) |window| window.hide();
@@ -866,4 +938,119 @@ pub fn main(init: std.process.Init) !void {
     }
     if (parsed.action_count > 0) wakeMain(@ptrCast(&state));
     try app.run();
+}
+
+fn testState(allocator: std.mem.Allocator, show_settings: bool) !AppState {
+    const runtime = try allocator.create(app_runtime.Runtime);
+    runtime.* = .{ .allocator = allocator, .queue = .{ .allocator = allocator } };
+    var state: AppState = undefined;
+    state.allocator = allocator;
+    state.io = std.testing.io;
+    state.runtime = runtime;
+    state.router = .{};
+    state.mode = .{};
+    state.tracker = combo.Tracker.init(.{});
+    _ = state.mode.switchTo(.bubble);
+    state.show_settings = show_settings;
+    state.window = null;
+    state.keystroke_window = null;
+    state.bubble_window = null;
+    state.feedback_window = null;
+    state.feedback_text = null;
+    state.feedback_until_ns = 0;
+    return state;
+}
+
+test "mode switch keeps the settings window open" {
+    var state = try testState(std.testing.allocator, true);
+    defer std.testing.allocator.destroy(state.runtime);
+
+    try std.testing.expect(!state.selectMode(.bubble));
+    try std.testing.expect(state.show_settings);
+}
+
+test "mode switch still hides the launcher" {
+    var state = try testState(std.testing.allocator, false);
+    defer std.testing.allocator.destroy(state.runtime);
+
+    try std.testing.expect(state.selectMode(.bubble));
+    try std.testing.expect(!state.show_settings);
+}
+
+test "mode actions keep the settings window open" {
+    var state = try testState(std.testing.allocator, true);
+    defer std.testing.allocator.destroy(state.runtime);
+
+    state.handleAction(.bubble_mode);
+    try std.testing.expect(state.show_settings);
+    try std.testing.expectEqual(config.DisplayMode.bubble, state.mode.mode);
+}
+
+test "mode switch hides the launcher but not settings" {
+    var state = try testState(std.testing.allocator, false);
+    defer std.testing.allocator.destroy(state.runtime);
+    try std.testing.expect(state.hidesMainOnModeSwitch());
+    state.show_settings = true;
+    try std.testing.expect(!state.hidesMainOnModeSwitch());
+}
+
+test "focused settings text releases the input grab" {
+    var state = try testState(std.testing.allocator, false);
+    defer std.testing.allocator.destroy(state.runtime);
+
+    _ = state.mode.switchTo(.keystroke);
+    state.updateInputGrab();
+    try std.testing.expect(state.runtime.grab.load(.acquire));
+
+    state.show_settings = true;
+    state.settings_text_focused = true;
+    state.updateInputGrab();
+    try std.testing.expect(!state.runtime.grab.load(.acquire));
+}
+
+test "unfocused bubble mode keeps settings open and tracks keystrokes" {
+    const allocator = std.testing.allocator;
+    var state = try testState(allocator, true);
+    defer allocator.destroy(state.runtime);
+    state.config = try config.KeystrokeConfig.init(allocator);
+    defer state.config.deinit(allocator);
+    state.xkb = try XkbState.init(allocator, null);
+    defer state.xkb.deinit();
+
+    try std.testing.expectEqual(config.DisplayMode.bubble, state.mode.mode);
+    state.router.focus = .unfocused;
+
+    _ = state.mode.switchTo(.keystroke);
+    state.settings_text_focused = false;
+    state.updateInputGrab();
+
+    try std.testing.expectEqual(@as(usize, 0), state.tracker.displayed().len);
+    state.processSignal(.{ .code = keymap.key_a, .kind = .pressed }, 1_000_000_000);
+    try std.testing.expectEqual(@as(usize, 1), state.tracker.displayed().len);
+    try std.testing.expect(state.show_settings);
+}
+
+test "one ctrl+b press focuses from unfocused" {
+    var engine = routing.Engine{};
+    engine.focus = .unfocused;
+    engine.hotkeys.configure(.{
+        .capture = "",
+        .focus = "",
+        .pause = "",
+        .toggle_focus = "<Control>b",
+        .toggle_mode = "",
+    });
+
+    const options: routing.Engine.ProcessOptions = .{
+        .code = keymap.key_b,
+        .pressed = true,
+        .enable_focus_toggle = true,
+        .mode = .bubble,
+    };
+    _ = engine.process(.{ .code = keymap.key_leftctrl, .pressed = true, .enable_focus_toggle = true, .mode = .bubble });
+    const result = engine.process(options);
+    switch (result) {
+        .state_changed => |changed| try std.testing.expectEqual(states.FocusState.focused, changed.focus),
+        else => try std.testing.expect(false),
+    }
 }
