@@ -103,15 +103,15 @@ const Entry = struct {
 };
 
 const key_names = [_]Entry{
-    .{ .code = key_leftctrl, .name = "󰘴" },
-    .{ .code = key_rightctrl, .name = "󰘴" },
-    .{ .code = key_leftshift, .name = "󰘶" },
-    .{ .code = key_rightshift, .name = "󰘶" },
-    .{ .code = key_leftalt, .name = "󰘵" },
-    .{ .code = key_rightalt, .name = "󰘵" },
-    .{ .code = key_leftmeta, .name = "󰖳" },
-    .{ .code = key_rightmeta, .name = "󰖳" },
-    .{ .code = key_capslock, .name = "󰪛" },
+    .{ .code = key_leftctrl, .name = "⌃" },
+    .{ .code = key_rightctrl, .name = "⌃" },
+    .{ .code = key_leftshift, .name = "⇧" },
+    .{ .code = key_rightshift, .name = "⇧" },
+    .{ .code = key_leftalt, .name = "⌥" },
+    .{ .code = key_rightalt, .name = "⌥" },
+    .{ .code = key_leftmeta, .name = "⌘" },
+    .{ .code = key_rightmeta, .name = "⌘" },
+    .{ .code = key_capslock, .name = "⇪" },
     .{ .code = key_f1, .name = "F1" },
     .{ .code = 60, .name = "F2" },
     .{ .code = 61, .name = "F3" },
@@ -124,21 +124,21 @@ const key_names = [_]Entry{
     .{ .code = key_f10, .name = "F10" },
     .{ .code = key_f11, .name = "F11" },
     .{ .code = key_f12, .name = "F12" },
-    .{ .code = key_esc, .name = "󱊷" },
-    .{ .code = key_tab, .name = "󰌒" },
-    .{ .code = key_backspace, .name = "󰭜" },
-    .{ .code = key_enter, .name = "󰌑" },
-    .{ .code = key_space, .name = "󱁐" },
-    .{ .code = key_insert, .name = "󰎂" },
-    .{ .code = key_delete, .name = "󰹾" },
-    .{ .code = key_home, .name = "󰋜" },
-    .{ .code = key_end, .name = "󰟀" },
-    .{ .code = key_pageup, .name = "󰞕" },
-    .{ .code = key_pagedown, .name = "󰞒" },
-    .{ .code = key_up, .name = "󰁝" },
-    .{ .code = key_down, .name = "󰁅" },
-    .{ .code = key_left, .name = "󰁍" },
-    .{ .code = key_right, .name = "󰁔" },
+    .{ .code = key_esc, .name = "Esc" },
+    .{ .code = key_tab, .name = "⇥" },
+    .{ .code = key_backspace, .name = "⌫" },
+    .{ .code = key_enter, .name = "↵" },
+    .{ .code = key_space, .name = "␣" },
+    .{ .code = key_insert, .name = "Ins" },
+    .{ .code = key_delete, .name = "⌦" },
+    .{ .code = key_home, .name = "⇱" },
+    .{ .code = key_end, .name = "⇲" },
+    .{ .code = key_pageup, .name = "⇞" },
+    .{ .code = key_pagedown, .name = "⇟" },
+    .{ .code = key_up, .name = "↑" },
+    .{ .code = key_down, .name = "↓" },
+    .{ .code = key_left, .name = "←" },
+    .{ .code = key_right, .name = "→" },
     .{ .code = key_0, .name = "0" },
     .{ .code = key_1, .name = "1" },
     .{ .code = key_2, .name = "2" },
@@ -311,19 +311,41 @@ pub fn mapEvdevToMechvibes(code: u16) ?u32 {
     };
 }
 
-test "display names match the Rust mapping" {
+test "display names use macOS keycap glyphs" {
     const allocator = std.testing.allocator;
     var letter = try KeyDisplay.init(allocator, key_a, true);
     defer letter.deinit(allocator);
     try std.testing.expectEqualStrings("A", letter.display_name);
 
-    var control = try KeyDisplay.init(allocator, key_leftctrl, true);
-    defer control.deinit(allocator);
-    try std.testing.expectEqualStrings("󰘴", control.display_name);
-
-    var space = try KeyDisplay.init(allocator, key_space, true);
-    defer space.deinit(allocator);
-    try std.testing.expectEqualStrings("󱁐", space.display_name);
+    const glyphs = [_]struct { code: u16, name: []const u8 }{
+        .{ .code = key_leftctrl, .name = "⌃" },
+        .{ .code = key_rightctrl, .name = "⌃" },
+        .{ .code = key_leftshift, .name = "⇧" },
+        .{ .code = key_rightshift, .name = "⇧" },
+        .{ .code = key_leftalt, .name = "⌥" },
+        .{ .code = key_rightalt, .name = "⌥" },
+        .{ .code = key_leftmeta, .name = "⌘" },
+        .{ .code = key_capslock, .name = "⇪" },
+        .{ .code = key_esc, .name = "Esc" },
+        .{ .code = key_tab, .name = "⇥" },
+        .{ .code = key_backspace, .name = "⌫" },
+        .{ .code = key_enter, .name = "↵" },
+        .{ .code = key_space, .name = "␣" },
+        .{ .code = key_delete, .name = "⌦" },
+        .{ .code = key_home, .name = "⇱" },
+        .{ .code = key_end, .name = "⇲" },
+        .{ .code = key_pageup, .name = "⇞" },
+        .{ .code = key_pagedown, .name = "⇟" },
+        .{ .code = key_up, .name = "↑" },
+        .{ .code = key_down, .name = "↓" },
+        .{ .code = key_left, .name = "←" },
+        .{ .code = key_right, .name = "→" },
+    };
+    for (glyphs) |entry| {
+        var key = try KeyDisplay.init(allocator, entry.code, true);
+        defer key.deinit(allocator);
+        try std.testing.expectEqualStrings(entry.name, key.display_name);
+    }
 
     var repeat = try KeyDisplay.initRepeat(allocator, key_a);
     defer repeat.deinit(allocator);

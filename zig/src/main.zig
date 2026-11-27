@@ -928,20 +928,6 @@ pub fn main(init: std.process.Init) !void {
     const app = try nanoui.App.create(init, .{ .name = "Hibiki" });
     state.app = app;
     defer app.destroy();
-    const symbol_ranges = &[_][2]u21{ .{ 0xe000, 0xf8ff }, .{ 0xf0000, 0xffffd } };
-    if (std.Io.Dir.cwd().readFileAlloc(init.io, "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf", scratch, .limited(16 * 1024 * 1024)) catch null) |font_bytes| {
-        ui.registerFontFace(scratch, .{
-            .family = "HibikiSymbols",
-            .bytes = font_bytes,
-            .ranges = symbol_ranges,
-        }) catch {};
-    } else {
-        ui.registerFontFace(scratch, .{
-            .family = "HibikiSymbols",
-            .local = "JetBrainsMono Nerd Font",
-            .ranges = symbol_ranges,
-        }) catch {};
-    }
     defer {
         if (inbound) |service| {
             service.deinit();

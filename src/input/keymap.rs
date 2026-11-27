@@ -5,15 +5,15 @@ use std::sync::LazyLock;
 static KEY_NAMES: LazyLock<HashMap<Key, &'static str>> = LazyLock::new(|| {
     let mut m = HashMap::new();
 
-    m.insert(Key::KEY_LEFTCTRL, "󰘴");
-    m.insert(Key::KEY_RIGHTCTRL, "󰘴");
-    m.insert(Key::KEY_LEFTSHIFT, "󰘶");
-    m.insert(Key::KEY_RIGHTSHIFT, "󰘶");
-    m.insert(Key::KEY_LEFTALT, "󰘵");
-    m.insert(Key::KEY_RIGHTALT, "󰘵");
-    m.insert(Key::KEY_LEFTMETA, "󰖳");
-    m.insert(Key::KEY_RIGHTMETA, "󰖳");
-    m.insert(Key::KEY_CAPSLOCK, "󰪛");
+    m.insert(Key::KEY_LEFTCTRL, "⌃");
+    m.insert(Key::KEY_RIGHTCTRL, "⌃");
+    m.insert(Key::KEY_LEFTSHIFT, "⇧");
+    m.insert(Key::KEY_RIGHTSHIFT, "⇧");
+    m.insert(Key::KEY_LEFTALT, "⌥");
+    m.insert(Key::KEY_RIGHTALT, "⌥");
+    m.insert(Key::KEY_LEFTMETA, "⌘");
+    m.insert(Key::KEY_RIGHTMETA, "⌘");
+    m.insert(Key::KEY_CAPSLOCK, "⇪");
 
     m.insert(Key::KEY_F1, "F1");
     m.insert(Key::KEY_F2, "F2");
@@ -28,21 +28,21 @@ static KEY_NAMES: LazyLock<HashMap<Key, &'static str>> = LazyLock::new(|| {
     m.insert(Key::KEY_F11, "F11");
     m.insert(Key::KEY_F12, "F12");
 
-    m.insert(Key::KEY_ESC, "󱊷");
-    m.insert(Key::KEY_TAB, "󰌒");
-    m.insert(Key::KEY_BACKSPACE, "󰭜");
-    m.insert(Key::KEY_ENTER, "󰌑");
-    m.insert(Key::KEY_SPACE, "󱁐");
-    m.insert(Key::KEY_INSERT, "󰎂");
-    m.insert(Key::KEY_DELETE, "󰹾");
-    m.insert(Key::KEY_HOME, "󰋜");
-    m.insert(Key::KEY_END, "󰟀");
-    m.insert(Key::KEY_PAGEUP, "󰞕");
-    m.insert(Key::KEY_PAGEDOWN, "󰞒");
-    m.insert(Key::KEY_UP, "󰁝");
-    m.insert(Key::KEY_DOWN, "󰁅");
-    m.insert(Key::KEY_LEFT, "󰁍");
-    m.insert(Key::KEY_RIGHT, "󰁔");
+    m.insert(Key::KEY_ESC, "Esc");
+    m.insert(Key::KEY_TAB, "⇥");
+    m.insert(Key::KEY_BACKSPACE, "⌫");
+    m.insert(Key::KEY_ENTER, "↵");
+    m.insert(Key::KEY_SPACE, "␣");
+    m.insert(Key::KEY_INSERT, "Ins");
+    m.insert(Key::KEY_DELETE, "⌦");
+    m.insert(Key::KEY_HOME, "⇱");
+    m.insert(Key::KEY_END, "⇲");
+    m.insert(Key::KEY_PAGEUP, "⇞");
+    m.insert(Key::KEY_PAGEDOWN, "⇟");
+    m.insert(Key::KEY_UP, "↑");
+    m.insert(Key::KEY_DOWN, "↓");
+    m.insert(Key::KEY_LEFT, "←");
+    m.insert(Key::KEY_RIGHT, "→");
 
     m.insert(Key::KEY_0, "0");
     m.insert(Key::KEY_1, "1");
@@ -217,8 +217,12 @@ mod tests {
     #[test]
     fn test_key_to_display_name() {
         assert_eq!(key_to_display_name(Key::KEY_A), "A");
-        assert_eq!(key_to_display_name(Key::KEY_LEFTCTRL), "󰘴");
-        assert_eq!(key_to_display_name(Key::KEY_SPACE), "󱁐");
+        assert_eq!(key_to_display_name(Key::KEY_LEFTCTRL), "⌃");
+        assert_eq!(key_to_display_name(Key::KEY_LEFTSHIFT), "⇧");
+        assert_eq!(key_to_display_name(Key::KEY_RIGHTALT), "⌥");
+        assert_eq!(key_to_display_name(Key::KEY_TAB), "⇥");
+        assert_eq!(key_to_display_name(Key::KEY_SPACE), "␣");
+        assert_eq!(key_to_display_name(Key::KEY_ESC), "Esc");
     }
 
     #[test]

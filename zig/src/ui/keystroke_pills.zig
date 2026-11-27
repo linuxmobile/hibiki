@@ -29,16 +29,12 @@ fn keyToken(allocator: std.mem.Allocator, code: u16) ![]u8 {
     return keyTokenCase(allocator, code, false);
 }
 
-fn hasSymbolGlyph(text: []const u8) bool {
-    for (text) |byte| {
-        if (byte == 0xee or byte == 0xef or byte == 0xf3 or byte == 0xf4) return true;
-    }
-    return false;
-}
+const keycap_family: []const u8 = "DejaVu Sans Mono";
 
-fn symbolFamily(c: *ui.Context, configured: []const u8) []const u8 {
-    if (configured.len == 0) return "HibikiSymbols";
-    return c.print("HibikiSymbols, {s}", .{configured});
+fn textFamily(allocator: std.mem.Allocator, configured: []const u8) []const u8 {
+    const fallbacks: []const u8 = "Noto Sans, DejaVu Sans, Noto Sans Symbols";
+    if (configured.len == 0) return fallbacks;
+    return std.fmt.allocPrint(allocator, "{s}, {s}", .{ configured, fallbacks }) catch fallbacks;
 }
 
 fn keyTokenCase(allocator: std.mem.Allocator, code: u16, uppercase: bool) ![]u8 {
@@ -201,24 +197,17 @@ fn superGlyph(c: *ui.Context, p: Palette, icon: config.SuperKeyIconConfig, io: ?
     _ = ui.svg(c, .{ .key = key, .bytes = source, .width = 19, .height = 21 });
 }
 
-fn renderKey(c: *ui.Context, allocator: std.mem.Allocator, code: u16, p: Palette, icon: config.SuperKeyIconConfig, uppercase: bool, io: ?std.Io, font_family: []const u8, scale: f32) void {
+fn renderKey(c: *ui.Context, allocator: std.mem.Allocator, code: u16, p: Palette, icon: config.SuperKeyIconConfig, uppercase: bool, io: ?std.Io, scale: f32) void {
     if (keymap.isSuperKey(code)) {
         superGlyph(c, p, icon, io, scale);
-    } else if (code == keymap.key_leftshift or code == keymap.key_rightshift) {
-        ui.icon(c, "arrow.up", .{ .size = 17 * scale, .weight = .bold, .color = p.ink });
-    } else if (code == keymap.key_leftctrl or code == keymap.key_rightctrl) {
-        ui.text(c, "Ctrl", .{ .size = 19 * scale, .weight = .bold, .color = p.ink });
-    } else if (code == keymap.key_leftalt or code == keymap.key_rightalt) {
-        ui.text(c, "Alt", .{ .size = 19 * scale, .weight = .bold, .color = p.ink });
     } else {
         const name = keyTokenCase(allocator, code, uppercase) catch return;
         defer allocator.free(name);
-        const family = if (hasSymbolGlyph(name)) symbolFamily(c, font_family) else null;
-        ui.text(c, name, .{ .size = 21 * scale, .weight = .bold, .color = p.ink, .family = family });
+        ui.text(c, name, .{ .size = 21 * scale, .weight = .bold, .color = p.ink, .family = keycap_family });
     }
 }
 
-fn renderPlainKey(c: *ui.Context, allocator: std.mem.Allocator, code: u16, p: Palette, font_family: []const u8, scale: f32, radius: f32) void {
+fn renderPlainKey(c: *ui.Context, allocator: std.mem.Allocator, code: u16, p: Palette, scale: f32, radius: f32) void {
     const name = keyToken(allocator, code) catch return;
     defer allocator.free(name);
     const glyphs = std.unicode.utf8CountCodepoints(name) catch name.len;
@@ -229,8 +218,7 @@ fn renderPlainKey(c: *ui.Context, allocator: std.mem.Allocator, code: u16, p: Pa
     style.corner_circular = radius >= 27;
     ui.row(c, style);
     defer ui.end(c);
-    const family = if (hasSymbolGlyph(name)) symbolFamily(c, font_family) else null;
-    ui.text(c, name, .{ .size = 21 * scale, .weight = .bold, .color = p.ink, .family = family });
+    ui.text(c, name, .{ .size = 21 * scale, .weight = .bold, .color = p.ink, .family = keycap_family });
 }
 
 pub fn renderKeystrokes(
@@ -261,6 +249,7 @@ pub fn renderKeystrokes(
     const scale = std.math.clamp(@as(f32, @floatCast(options.font_size / 1.2)), 0.25, 8);
     const radius = std.math.clamp(@as(f32, @floatCast(options.corner_radius * 30.0)), 0, 30);
     const base_family = if (options.font_family.len == 0) "Noto Sans" else options.font_family;
+    const family = textFamily(c.alloc(), base_family);
     for (0..tracker.displayed().len) |index| {
         if (tracker.wordText(index)) |word| {
             var word_style = pillStyleScaled(p.shell, scale);
@@ -268,10 +257,6 @@ pub fn renderKeystrokes(
             word_style.corner_circular = radius >= 27;
             ui.row(c, word_style);
             defer ui.end(c);
-            const family = if (hasSymbolGlyph(word))
-                symbolFamily(c, base_family)
-            else
-                c.print("{s}, Noto Sans, DejaVu Sans", .{base_family});
             ui.text(c, word, .{
                 .size = 19 * scale,
                 .weight = .semibold,
@@ -283,7 +268,7 @@ pub fn renderKeystrokes(
         const keys = tracker.comboKeys(index);
         if (!hasModifier(keys)) {
             if (keys.len > 0) {
-                renderPlainKey(c, allocator, keys[0], p, options.font_family, scale, radius);
+                renderPlainKey(c, allocator, keys[0], p, scale, radius);
             }
             continue;
         }
@@ -297,7 +282,7 @@ pub fn renderKeystrokes(
             if (position > 0) {
                 ui.text(c, "+", .{ .size = 19 * scale, .weight = .bold, .color = modifiers.ink });
             }
-            renderKey(c, allocator, code, modifiers, options.super_icon, hasShift(keys), options.io, options.font_family, scale);
+            renderKey(c, allocator, code, modifiers, options.super_icon, hasShift(keys), options.io, scale);
         }
     }
 }
@@ -336,7 +321,7 @@ fn drawBubbleBody(
         .size = 19 * bubble_scale,
         .weight = .semibold,
         .color = p.ink,
-        .family = c.print("{s}, Noto Sans, DejaVu Sans", .{bubble_family}),
+        .family = textFamily(c.alloc(), bubble_family),
     });
 }
 
@@ -437,9 +422,13 @@ test "key tokens are lowercase single letters" {
     try std.testing.expectEqualStrings("F1", function);
 }
 
-test "symbol glyphs are detected by private-use UTF-8" {
-    try std.testing.expect(hasSymbolGlyph("\xf3\xb0\x8c\x91"));
-    try std.testing.expect(!hasSymbolGlyph("Enter"));
+test "glyph text falls back to a symbol-capable family" {
+    const allocator = std.testing.allocator;
+    try std.testing.expectEqualStrings("Noto Sans, DejaVu Sans, Noto Sans Symbols", textFamily(allocator, ""));
+
+    const combined = textFamily(allocator, "Custom");
+    defer allocator.free(combined);
+    try std.testing.expectEqualStrings("Custom, Noto Sans, DejaVu Sans, Noto Sans Symbols", combined);
 }
 
 test "super key images accept svg png and webp" {

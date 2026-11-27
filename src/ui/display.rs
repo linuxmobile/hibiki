@@ -891,9 +891,9 @@ mod tests {
     #[test]
     fn test_key_label_keeps_symbolic_keys() {
         let state = XkbState::from_layout_name(Some("English (US)")).unwrap();
-        assert_eq!(key_label_from_layout(Key::KEY_LEFTCTRL, &state), "󰘴");
+        assert_eq!(key_label_from_layout(Key::KEY_LEFTCTRL, &state), "⌃");
         assert_eq!(key_label_from_layout(Key::KEY_F1, &state), "F1");
-        assert_eq!(key_label_from_layout(Key::KEY_SPACE, &state), "󱁐");
+        assert_eq!(key_label_from_layout(Key::KEY_SPACE, &state), "␣");
     }
 
     #[test]

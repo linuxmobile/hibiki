@@ -5,6 +5,7 @@ const ui = nanoui.ui;
 const combo = @import("../input/combo.zig");
 const keymap = @import("../input/keymap.zig");
 const config = @import("../domain/config.zig");
+const font_families = @import("font_families.zig");
 const keystroke = @import("keystroke_pills.zig");
 const bubble_model = @import("bubble_model.zig");
 
@@ -43,21 +44,6 @@ test "offscreen view stays empty before any keys" {
     defer tester.deinit();
 
     try std.testing.expect(!tester.hasText("Ctrl+A"));
-}
-
-fn registerSymbolFont() !void {
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf",
-        std.testing.allocator,
-        .limited(16 * 1024 * 1024),
-    ) catch return error.SkipZigTest;
-    defer std.testing.allocator.free(bytes);
-    try ui.registerFontFace(std.testing.allocator, .{
-        .family = "HibikiSymbols",
-        .bytes = bytes,
-        .ranges = &.{ .{ 0xe000, 0xf8ff }, .{ 0xf0000, 0xffffd } },
-    });
 }
 
 const KeystrokeView = struct {
@@ -118,10 +104,71 @@ test "plain keys use the configured foreground color" {
     try std.testing.expect(found);
 }
 
-test "keystroke view uses HibikiSymbols for special keys" {
-    try registerSymbolFont();
-    defer ui.unregisterFontFamilies("HibikiSymbols");
+test "keystroke view renders keycap glyphs for modifiers" {
+    var tracker = combo.Tracker.init(.{});
+    tracker.addKey(.{ .code = keymap.key_leftctrl, .is_repeat = false, .now_ns = 1 });
+    tracker.addKey(.{ .code = keymap.key_leftshift, .is_repeat = false, .now_ns = 2 });
+    tracker.addKey(.{ .code = keymap.key_rightalt, .is_repeat = false, .now_ns = 3 });
+    tracker.addKey(.{ .code = keymap.key_a, .is_repeat = false, .now_ns = 4 });
+    var view = KeystrokeView{ .tracker = tracker, .options = keystrokeOptions("Noto Sans", 1.2) };
 
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&view, KeystrokeView.view), .{});
+    defer tester.deinit();
+    tester.frame();
+
+    try std.testing.expect(tester.hasText("⌃"));
+    try std.testing.expect(tester.hasText("⇧"));
+    try std.testing.expect(tester.hasText("⌥"));
+    try std.testing.expect(!tester.hasText("Ctrl"));
+    try std.testing.expect(!tester.hasText("Alt"));
+}
+
+test "repeated escape keycaps keep a visible glyph" {
+    var fonts = font_families.Registrar.init(std.testing.allocator, std.testing.io);
+    defer fonts.deinit();
+    fonts.registerFamily("SF Compact Text");
+    defer ui.unregisterFontFamilies("SF Compact Text");
+
+    const tracker = combo.Tracker.init(.{ .unify_words = true, .max_keys = 5, .separate_duplicate_keys = true });
+    var view = KeystrokeView{ .tracker = tracker, .options = .{ .position = config.Position.bottom_left, .font_family = "SF Compact Text", .font_size = 1, .corner_radius = 1 } };
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&view, KeystrokeView.view), .{ .width = 900, .height = 200, .scale = 2 });
+    defer tester.deinit();
+    for (21..25) |index| {
+        view.tracker.addKey(.{ .code = keymap.key_esc, .is_repeat = false, .now_ns = index * 2, .char = 0x1b });
+        tester.frame();
+        view.tracker.releaseKey(.{ .code = keymap.key_esc, .now_ns = index * 2 + 1 });
+        tester.frame();
+    }
+    const rendered = try tester.render(std.testing.allocator);
+    defer rendered.deinit(std.testing.allocator);
+
+    const name = try keymap.keyToDisplayName(std.testing.allocator, keymap.key_esc);
+    defer std.testing.allocator.free(name);
+    var seen: usize = 0;
+    for (tester.ctx.nodes.items) |node| switch (node.content) {
+        .text => |tx| if (std.mem.eql(u8, tx.str, name)) {
+            seen += 1;
+            const r = node.rect;
+            const x0: usize = @intFromFloat(@max(0, r.x * 2));
+            const y0: usize = @intFromFloat(@max(0, r.y * 2));
+            const x1: usize = @min(rendered.width, @as(usize, @intFromFloat((r.x + r.w) * 2)));
+            const y1: usize = @min(rendered.height, @as(usize, @intFromFloat((r.y + r.h) * 2)));
+            var bright: usize = 0;
+            for (y0..y1) |y| {
+                for (x0..x1) |x| {
+                    if (rendered.bytes[(y * rendered.width + x) * 4 + 1] > 160) bright += 1;
+                }
+            }
+            try std.testing.expect(bright > 100);
+        },
+        else => {},
+    };
+    try std.testing.expectEqual(@as(usize, 4), seen);
+}
+
+test "keystroke view uses a glyph-capable family for special keys" {
     const name = try keymap.keyToDisplayName(std.testing.allocator, keymap.key_backspace);
     defer std.testing.allocator.free(name);
     var tracker = combo.Tracker.init(.{});
@@ -137,7 +184,7 @@ test "keystroke view uses HibikiSymbols for special keys" {
     for (tester.ctx.nodes.items) |node| switch (node.content) {
         .text => |tx| if (std.mem.eql(u8, tx.str, name)) {
             const family = tx.style.family orelse "";
-            try std.testing.expect(std.mem.indexOf(u8, family, "HibikiSymbols") != null);
+            try std.testing.expect(std.mem.indexOf(u8, family, "DejaVu Sans Mono") != null);
             const layout = tester.text.layout(tx.str, tx.style);
             try std.testing.expect(layout.glyphs.len > 0);
             for (layout.glyphs) |glyph| try std.testing.expect(glyph.glyph != 0);
@@ -201,29 +248,28 @@ const Blank = struct {
     fn view(_: *Blank, _: *ui.Context) void {}
 };
 
-fn hasPrivateUse(text: []const u8) bool {
+fn isKeycapGlyph(text: []const u8) bool {
     for (text) |byte| {
-        if (byte >= 0xee and byte <= 0xf4) return true;
+        if (byte >= 0x80) return true;
     }
     return false;
 }
 
-test "every keymap symbol has a real glyph in HibikiSymbols" {
-    try registerSymbolFont();
-    defer ui.unregisterFontFamilies("HibikiSymbols");
-
+test "every keycap glyph has a real font glyph" {
     var tester: ui.Tester = undefined;
     var blank = Blank{};
     try tester.init(std.testing.allocator, .init(&blank, Blank.view), .{});
     defer tester.deinit();
     tester.text.syncFonts();
-    try std.testing.expect(tester.text.hasFamily("HibikiSymbols"));
 
-    const families = [_][]const u8{ "HibikiSymbols", "HibikiSymbols, Noto Sans", "HibikiSymbols, Noto Sans Mono" };
+    const families = [_][]const u8{
+        "DejaVu Sans Mono",
+        "Noto Sans, DejaVu Sans Mono",
+    };
     for (1..128) |code| {
         const name = keymap.keyToDisplayName(std.testing.allocator, @intCast(code)) catch continue;
         defer std.testing.allocator.free(name);
-        if (!hasPrivateUse(name)) continue;
+        if (!isKeycapGlyph(name)) continue;
         for (families) |family| {
             const layout = tester.text.layout(name, .{ .size = 21, .family = family, .weight = .bold });
             try std.testing.expect(layout.glyphs.len > 0);
