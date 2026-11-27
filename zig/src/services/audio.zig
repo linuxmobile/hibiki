@@ -13,7 +13,7 @@ const vorbis = struct {
 
     const Callbacks = extern struct {
         read: *const fn (?*anyopaque, usize, usize, ?*anyopaque) callconv(.c) usize,
-        seek: *const fn (?*anyopaque, i64, c_int, ?*anyopaque) callconv(.c) c_int,
+        seek: *const fn (?*anyopaque, i64, c_int) callconv(.c) c_int,
         close: *const fn (?*anyopaque) callconv(.c) c_int,
         tell: *const fn (?*anyopaque) callconv(.c) c_long,
     };
@@ -311,6 +311,173 @@ pub fn packCandidates(
     return try result.toOwnedSlice(allocator);
 }
 
+pub const BuiltinPack = struct {
+    id: []const u8,
+    label: []const u8,
+};
+
+pub const builtin_dir = "src/assets/builtin-sounds";
+
+pub fn builtinDirs(allocator: std.mem.Allocator, io: std.Io) ![][]u8 {
+    var result: std.ArrayList([]u8) = .empty;
+    errdefer {
+        for (result.items) |path| allocator.free(path);
+        result.deinit(allocator);
+    }
+
+    if (std.c.getenv("HIBIKI_BUILTIN_SOUNDS_DIR")) |raw| {
+        const value = std.mem.span(raw);
+        if (value.len > 0) try result.append(allocator, try allocator.dupe(u8, value));
+    }
+    if (std.c.getenv("HIBIKI_SOURCE_ASSETS_DIR")) |raw| {
+        const value = std.mem.span(raw);
+        if (value.len > 0) {
+            try result.append(allocator, try std.fs.path.join(allocator, &.{ value, "builtin-sounds" }));
+        }
+    }
+
+    var exe_buffer: [4096]u8 = undefined;
+    if (std.Io.Dir.readLinkAbsolute(io, "/proc/self/exe", &exe_buffer)) |length| {
+        if (std.fs.path.dirname(exe_buffer[0..length])) |exe_dir| {
+            try result.append(allocator, try std.fs.path.join(allocator, &.{ exe_dir, "..", "..", "src", "assets", "builtin-sounds" }));
+        }
+    } else |_| {}
+
+    try result.append(allocator, try allocator.dupe(u8, builtin_dir));
+    try result.append(allocator, try allocator.dupe(u8, "/usr/share/hibiki/builtin-sounds"));
+    try result.append(allocator, try allocator.dupe(u8, "/usr/local/share/hibiki/builtin-sounds"));
+    return try result.toOwnedSlice(allocator);
+}
+
+pub const builtin_packs = [_]BuiltinPack{
+    .{ .id = "cherrymx-blue-abs", .label = "CherryMX Blue - ABS keycaps" },
+    .{ .id = "cherrymx-brown-abs", .label = "CherryMX Brown - ABS keycaps" },
+    .{ .id = "cherrymx-red-abs", .label = "CherryMX Red - ABS keycaps" },
+    .{ .id = "eg-oreo", .label = "EG Oreo" },
+    .{ .id = "nk-cream", .label = "NK Cream" },
+};
+
+pub const PackInfo = struct {
+    id: []const u8,
+    label: []const u8,
+    /// Null for a built-in pack described in `builtin_packs`.
+    path: ?[]const u8 = null,
+    /// Index into `builtin_packs` for a built-in pack.
+    builtin: ?usize = null,
+};
+
+pub const PackList = struct {
+    items: []PackInfo = &.{},
+
+    pub fn deinit(self: *PackList, allocator: std.mem.Allocator) void {
+        for (self.items) |pack| {
+            if (pack.builtin == null) allocator.free(pack.id);
+            if (pack.builtin == null) allocator.free(pack.label);
+            if (pack.path) |path| allocator.free(path);
+        }
+        allocator.free(self.items);
+        self.* = .{};
+    }
+};
+
+fn scanPackDir(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    path: []const u8,
+    seen: *std.StringHashMap(void),
+    packs: *std.ArrayList(PackInfo),
+) void {
+    const dir = if (std.fs.path.isAbsolute(path))
+        std.Io.Dir.openDirAbsolute(io, path, .{ .iterate = true }) catch return
+    else
+        std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return;
+    defer dir.close(io);
+    var iterator = dir.iterate();
+    while (iterator.next(io) catch null) |entry| {
+        if (entry.kind != .directory) continue;
+        const id = allocator.dupe(u8, entry.name) catch continue;
+        if (seen.contains(id)) {
+            allocator.free(id);
+            continue;
+        }
+        const config_path = std.fs.path.join(allocator, &.{ path, entry.name, "config.json" }) catch {
+            allocator.free(id);
+            continue;
+        };
+        defer allocator.free(config_path);
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, config_path, allocator, .limited(256 << 10)) catch {
+            allocator.free(id);
+            continue;
+        };
+        defer allocator.free(bytes);
+        const label = displayNameFromConfig(allocator, bytes, id) catch {
+            allocator.free(id);
+            continue;
+        };
+        const pack_path = std.fs.path.join(allocator, &.{ path, entry.name }) catch {
+            allocator.free(id);
+            allocator.free(label);
+            continue;
+        };
+        seen.put(id, {}) catch {
+            allocator.free(id);
+            allocator.free(label);
+            allocator.free(pack_path);
+            continue;
+        };
+        packs.append(allocator, .{ .id = id, .label = label, .path = pack_path }) catch {
+            allocator.free(id);
+            allocator.free(label);
+            allocator.free(pack_path);
+            continue;
+        };
+    }
+}
+
+fn lessPack(_: void, a: PackInfo, b: PackInfo) bool {
+    return std.ascii.lessThanIgnoreCase(a.label, b.label);
+}
+
+pub fn listPacks(allocator: std.mem.Allocator, io: std.Io, extra_dir: ?[]const u8) !PackList {
+    var packs: std.ArrayList(PackInfo) = .empty;
+    errdefer {
+        for (packs.items) |pack| {
+            if (pack.builtin == null) allocator.free(pack.id);
+            if (pack.builtin == null) allocator.free(pack.label);
+            if (pack.path) |path| allocator.free(path);
+        }
+        packs.deinit(allocator);
+    }
+    var seen = std.StringHashMap(void).init(allocator);
+    defer seen.deinit();
+
+    for (builtin_packs, 0..) |builtin, index| {
+        seen.put(builtin.id, {}) catch {};
+        try packs.append(allocator, .{
+            .id = builtin.id,
+            .label = builtin.label,
+            .builtin = index,
+        });
+    }
+
+    if (extra_dir) |extra| scanPackDir(allocator, io, extra, &seen, &packs);
+    if (std.c.getenv("HIBIKI_SOUNDS_DIR")) |raw| {
+        const path = std.mem.span(raw);
+        if (path.len > 0) scanPackDir(allocator, io, path, &seen, &packs);
+    }
+    if (std.c.getenv("HOME")) |raw| {
+        const path = std.fs.path.join(allocator, &.{ std.mem.span(raw), ".local", "share", "hibiki", "sounds" }) catch "";
+        defer if (path.len > 0) allocator.free(path);
+        if (path.len > 0) scanPackDir(allocator, io, path, &seen, &packs);
+    }
+    scanPackDir(allocator, io, "/usr/share/hibiki/sounds", &seen, &packs);
+    scanPackDir(allocator, io, "/usr/local/share/hibiki/sounds", &seen, &packs);
+    scanPackDir(allocator, io, "src/assets/sounds", &seen, &packs);
+
+    std.mem.sort(PackInfo, packs.items, {}, lessPack);
+    return .{ .items = try packs.toOwnedSlice(allocator) };
+}
+
 pub fn mixerAdd(destination: []i16, source: *Source, volume: f32) void {
     const gain = std.math.clamp(volume, 0.0, 1.0);
     for (destination) |*sample| {
@@ -388,6 +555,33 @@ test "pack candidate order prefers extra then user then system" {
     try std.testing.expectEqualStrings("/extra/pack", paths[0]);
     try std.testing.expectEqualStrings("/user/pack", paths[1]);
     try std.testing.expectEqualStrings("/usr/share/hibiki/sounds/pack", paths[2]);
+}
+
+test "discovering packs includes every embedded built-in" {
+    var list = try listPacks(std.testing.allocator, std.testing.io, null);
+    defer list.deinit(std.testing.allocator);
+    try std.testing.expect(list.items.len >= builtin_packs.len);
+    var found_oreo = false;
+    for (list.items) |pack| {
+        if (std.mem.eql(u8, pack.id, "eg-oreo")) {
+            found_oreo = true;
+            try std.testing.expectEqualStrings("EG Oreo", pack.label);
+        }
+    }
+    try std.testing.expect(found_oreo);
+}
+
+test "built-in dirs include an absolute executable-relative path" {
+    const dirs = try builtinDirs(std.testing.allocator, std.testing.io);
+    defer {
+        for (dirs) |dir| std.testing.allocator.free(dir);
+        std.testing.allocator.free(dirs);
+    }
+    var found = false;
+    for (dirs) |dir| {
+        if (std.fs.path.isAbsolute(dir) and std.mem.endsWith(u8, dir, "src/assets/builtin-sounds")) found = true;
+    }
+    try std.testing.expect(found);
 }
 
 test "mixer sums normalized samples with volume" {

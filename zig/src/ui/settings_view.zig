@@ -2,6 +2,7 @@
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const config = @import("../domain/config.zig");
+const audio = @import("../services/audio.zig");
 const icons = @import("icons.zig");
 const settings_model = @import("settings_model.zig");
 
@@ -40,17 +41,6 @@ fn colors(c: *ui.Context) Palette {
     };
 }
 
-const SoundPack = struct {
-    id: []const u8,
-    label: []const u8,
-};
-
-const sound_packs = [_]SoundPack{
-    .{ .id = "cherrymx-blue-abs", .label = "CherryMX Blue - ABS keycaps" },
-    .{ .id = "cherrymx-brown-abs", .label = "CherryMX Brown - ABS keycaps" },
-    .{ .id = "cherrymx-red-abs", .label = "CherryMX Red - ABS keycaps" },
-};
-
 const color_cycle = [_][]const u8{
     "#000000",
     "#ffffff",
@@ -77,16 +67,32 @@ pub fn applyTheme(c: *ui.Context, choice: []const u8) void {
 
 pub const View = struct {
     fonts: []const []const u8 = &.{},
+    packs: audio.PackList = .{},
+    packs_folder: ?[]const u8 = null,
     page: Page = .keystrokes,
     close_requested: bool = false,
     font_search: ui.TextBuffer = .{},
     bubble_font_search: ui.TextBuffer = .{},
     sound_search: ui.TextBuffer = .{},
 
-    pub fn deinit(self: *View) void {
+    pub fn deinit(self: *View, allocator: std.mem.Allocator) void {
         self.font_search.deinit();
         self.bubble_font_search.deinit();
         self.sound_search.deinit();
+        self.packs.deinit(allocator);
+        if (self.packs_folder) |folder| allocator.free(folder);
+    }
+
+    pub fn refreshPacks(self: *View, allocator: std.mem.Allocator, io: std.Io, extra_dir: ?[]const u8) void {
+        const same = if (self.packs_folder) |old|
+            if (extra_dir) |new| std.mem.eql(u8, old, new) else false
+        else
+            extra_dir == null;
+        if (same and self.packs.items.len > 0) return;
+        if (self.packs_folder) |old| allocator.free(old);
+        self.packs_folder = if (extra_dir) |new| allocator.dupe(u8, new) catch null else null;
+        self.packs.deinit(allocator);
+        self.packs = audio.listPacks(allocator, io, extra_dir) catch .{};
     }
 
     pub fn render(self: *View, c: *ui.Context, allocator: std.mem.Allocator, value: *config.KeystrokeConfig) void {
@@ -316,14 +322,14 @@ pub const View = struct {
     }
 
     fn renderPackList(self: *View, c: *ui.Context, allocator: std.mem.Allocator, value: *config.KeystrokeConfig, search: *ui.TextBuffer) void {
-        _ = self;
-        var labels: [sound_packs.len][]const u8 = undefined;
-        var ids: [sound_packs.len][]const u8 = undefined;
-        for (sound_packs, 0..) |pack, index| {
+        const count = self.packs.items.len;
+        const labels = c.alloc().alloc([]const u8, count) catch return;
+        const ids = c.alloc().alloc([]const u8, count) catch return;
+        for (self.packs.items, 0..) |pack, index| {
             labels[index] = pack.label;
             ids[index] = pack.id;
         }
-        renderPicker(c, allocator, &labels, &ids, &value.sound.sound_pack, search, 3, 120);
+        renderPicker(c, allocator, labels, ids, &value.sound.sound_pack, search, null, 240);
     }
 };
 
@@ -679,7 +685,7 @@ test "hotkey labels match Rust shortcuts" {
     try std.testing.expectEqualStrings("Shift + Ctrl + T", formatHotkey(buffer[0..], "<Shift><Control>t"));
 }
 
-test "sound packs use installer labels" {
-    try std.testing.expectEqualStrings("cherrymx-blue-abs", sound_packs[0].id);
-    try std.testing.expectEqualStrings("CherryMX Blue - ABS keycaps", sound_packs[0].label);
+test "built-in sound packs are discoverable" {
+    try std.testing.expect(audio.builtin_packs.len >= 5);
+    try std.testing.expectEqualStrings("cherrymx-blue-abs", audio.builtin_packs[0].id);
 }

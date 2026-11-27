@@ -34,6 +34,8 @@ pub fn build(b: *std.Build) void {
     exe.root_module.linkSystemLibrary("vorbis", .{});
     exe.root_module.linkSystemLibrary("ogg", .{});
     exe.root_module.linkSystemLibrary("dbus-1", .{});
+    exe.root_module.linkSystemLibrary("pulse-simple", .{});
+    exe.root_module.linkSystemLibrary("pulse", .{});
     b.installArtifact(exe);
 
     const run_artifact = b.addRunArtifact(exe);
@@ -58,6 +60,8 @@ pub fn build(b: *std.Build) void {
     unit_tests.root_module.linkSystemLibrary("vorbis", .{});
     unit_tests.root_module.linkSystemLibrary("ogg", .{});
     unit_tests.root_module.linkSystemLibrary("dbus-1", .{});
+    unit_tests.root_module.linkSystemLibrary("pulse-simple", .{});
+    unit_tests.root_module.linkSystemLibrary("pulse", .{});
     const run_unit_tests = b.addRunArtifact(unit_tests);
     const test_step = b.step("test", "Run Zig unit tests");
     test_step.dependOn(&run_unit_tests.step);

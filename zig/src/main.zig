@@ -21,6 +21,7 @@ const evdev = @import("input/evdev.zig");
 const XkbState = @import("input/xkb.zig").XkbState;
 const compositor_mod = @import("compositor/mod.zig");
 const settings_service = @import("services/settings.zig");
+const audio_player = @import("services/audio_player.zig");
 const tray_mod = @import("services/tray.zig");
 const single_instance = @import("services/single_instance.zig");
 const cli = @import("cli.zig");
@@ -196,6 +197,7 @@ const AppState = struct {
     actions: *tray_mod.ActionQueue,
     font_list: font_families.List = .{},
     font_faces: ?font_families.Registrar = null,
+    sound_player: ?*audio_player.Player = null,
     settings_view: settings_view.View = .{},
     app: ?*nanoui.App = null,
     window: ?*nanoui.Window = null,
@@ -254,6 +256,13 @@ const AppState = struct {
         font_faces.registerFamily(fontFamily(value.font_family));
         font_faces.registerFamily(fontFamily(value.bubble.font_family));
 
+        var settings = settings_view.View{ .fonts = font_list.items };
+        errdefer settings.deinit(allocator);
+        settings.refreshPacks(allocator, io, value.sound.folder);
+        var player = try audio_player.Player.init(allocator, io);
+        errdefer player.deinit();
+        player.configure(&value.sound);
+
         return .{
             .allocator = allocator,
             .io = io,
@@ -268,14 +277,16 @@ const AppState = struct {
             .actions = actions,
             .font_list = font_list,
             .font_faces = font_faces,
-            .settings_view = .{ .fonts = font_list.items },
+            .settings_view = settings,
+            .sound_player = player,
             .theme = themeFrom(&value),
         };
     }
 
     fn deinit(self: *AppState) void {
         self.signals.deinit(self.allocator);
-        self.settings_view.deinit();
+        self.settings_view.deinit(self.allocator);
+        if (self.sound_player) |player| player.deinit();
         self.font_list.deinit(self.allocator);
         if (self.font_faces) |*faces| faces.deinit();
         self.xkb.deinit();
@@ -769,6 +780,7 @@ const AppState = struct {
     fn processSignal(self: *AppState, signal: evdev.KeySignal, now_ns: u128) void {
         const pressed = signal.kind == .pressed;
         if (pressed and !signal.is_repeat) {
+            if (self.sound_player) |player| player.playKey(signal.code);
             self.xkb.updateKey(signal.code, true);
         } else if (!pressed) {
             self.xkb.updateKey(signal.code, false);
@@ -822,6 +834,8 @@ const AppState = struct {
             faces.registerFamily(fontFamily(self.config.font_family));
             faces.registerFamily(fontFamily(self.config.bubble.font_family));
         }
+        if (self.sound_player) |player| player.configure(&self.config.sound);
+        self.settings_view.refreshPacks(self.allocator, self.io, self.config.sound.folder);
         self.router.updateConfig(.{
             .capture = self.config.keystroke_hotkey,
             .focus = self.config.bubble.hotkey,
@@ -982,6 +996,7 @@ fn testState(allocator: std.mem.Allocator, show_settings: bool) !AppState {
     state.feedback_text = null;
     state.feedback_until_ns = 0;
     state.font_faces = null;
+    state.sound_player = null;
     return state;
 }
 

@@ -39,6 +39,7 @@ test {
     _ = @import("ui/offscreen_tests.zig");
     _ = @import("app_runtime.zig");
     _ = @import("services/tray.zig");
+    _ = @import("services/audio_player.zig");
     _ = @import("services/single_instance.zig");
     _ = @import("cli.zig");
     _ = @import("daemon.zig");
