@@ -270,6 +270,7 @@ pub const Tracker = struct {
             self.closeWord(event.now_ns);
             return true;
         }
+        if (codepoint < 0x20 or (codepoint >= 0x7f and codepoint <= 0x9f)) return false;
         if (!self.appendWord(codepoint, event.now_ns)) {
             self.closeWord(event.now_ns);
             return false;
@@ -754,6 +755,19 @@ test "unify words keeps punctuation as key pills" {
     try std.testing.expectEqual(@as(usize, 2), tracker.entry_count);
     try std.testing.expectEqualStrings("a", tracker.wordText(0).?);
     try std.testing.expectEqualSlices(u16, &[_]u16{keymap.key_dot}, tracker.comboKeys(1));
+}
+
+test "unify words keeps control keys as key pills" {
+    var tracker = Tracker.init(.{ .unify_words = true, .separate_duplicate_keys = true });
+    for (1..5) |index| {
+        tracker.addKey(.{ .code = keymap.key_esc, .is_repeat = false, .now_ns = index * 2, .char = 0x1b });
+        tracker.releaseKey(.{ .code = keymap.key_esc, .now_ns = index * 2 + 1 });
+    }
+    try std.testing.expectEqual(@as(usize, 4), tracker.displayed().len);
+    for (tracker.displayed(), 0..) |_, index| {
+        try std.testing.expect(tracker.wordText(index) == null);
+        try std.testing.expectEqualSlices(u16, &[_]u16{keymap.key_esc}, tracker.comboKeys(index));
+    }
 }
 
 test "unify words backspace edits the current word when enabled" {
