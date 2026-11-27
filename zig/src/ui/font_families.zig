@@ -28,56 +28,138 @@ pub const List = struct {
     }
 };
 
-pub fn registerOpenTypeFaces(allocator: std.mem.Allocator, io: std.Io) void {
-    const result = std.process.run(allocator, io, .{
-        .argv = &.{ "fc-list", "--format=%{family}\t%{weight}\t%{slant}\t%{file}\n" },
-        .stdout_limit = .limited(1 << 20),
-        .stderr_limit = .nothing,
-    }) catch return;
-    defer allocator.free(result.stdout);
-    defer allocator.free(result.stderr);
-    switch (result.term) {
-        .exited => |code| if (code != 0) return,
-        else => return,
+const max_faces = 4;
+
+const Face = struct {
+    file: []const u8,
+    fc_weight: u16,
+    italic: bool,
+};
+
+fn familyMatches(families: []const u8, wanted: []const u8) bool {
+    var names = std.mem.splitScalar(u8, families, ',');
+    while (names.next()) |raw| {
+        if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, raw, " \t\r"), wanted)) return true;
+    }
+    return false;
+}
+
+fn weightDistance(weight: u16, target: u16) u16 {
+    return @intCast(@abs(@as(i32, weight) - @as(i32, target)));
+}
+
+/// At most one regular and one bold face, upright and italic, of the wanted
+/// family. nanoui indexes TTF and TTC itself; only OTF needs a registered face.
+fn selectFaces(output: []const u8, wanted: []const u8) [max_faces]?Face {
+    var chosen: [max_faces]?Face = undefined;
+    @memset(&chosen, null);
+    var lines = std.mem.splitScalar(u8, output, '\n');
+    while (lines.next()) |line| {
+        var fields = std.mem.splitScalar(u8, line, '\t');
+        const families = fields.next() orelse continue;
+        if (!familyMatches(families, wanted)) continue;
+        _ = fields.next();
+        _ = fields.next();
+        const path = fields.next() orelse continue;
+        const ext = std.fs.path.extension(path);
+        if (std.ascii.eqlIgnoreCase(ext, ".ttf") or std.ascii.eqlIgnoreCase(ext, ".ttc")) return chosen;
     }
 
-    var seen = std.StringHashMap(void).init(allocator);
-    defer seen.deinit();
-    var lines = std.mem.splitScalar(u8, result.stdout, '\n');
+    lines = std.mem.splitScalar(u8, output, '\n');
     while (lines.next()) |line| {
         var fields = std.mem.splitScalar(u8, line, '\t');
         const families = fields.next() orelse continue;
         const weight_text = fields.next() orelse continue;
         const slant_text = fields.next() orelse continue;
         const file = fields.next() orelse continue;
+        if (!familyMatches(families, wanted)) continue;
         if (!std.ascii.eqlIgnoreCase(std.fs.path.extension(file), ".otf")) continue;
-        if (seen.contains(file)) continue;
-        seen.put(file, {}) catch continue;
-
-        const weight = cssWeight(std.mem.trim(u8, weight_text, " \r"));
+        const fc_weight = std.fmt.parseInt(u16, std.mem.trim(u8, weight_text, " \r"), 10) catch 80;
         const italic = !std.mem.eql(u8, std.mem.trim(u8, slant_text, " \r"), "0");
-        {
-            const bytes = std.Io.Dir.cwd().readFileAlloc(io, file, allocator, .limited(16 << 20)) catch continue;
-            defer allocator.free(bytes);
-            var names = std.mem.splitScalar(u8, families, ',');
-            while (names.next()) |raw| {
-                const name = std.mem.trim(u8, raw, " \r");
-                if (name.len == 0) continue;
-                ui.registerFontFace(allocator, .{
-                    .family = name,
-                    .bytes = bytes,
-                    .weight = .{ weight, weight },
-                    .italic = italic,
-                    .order = 1,
-                }) catch {};
+        const slot: usize = (if (italic) @as(usize, 2) else 0) + (if (fc_weight >= 150) @as(usize, 1) else 0);
+        const target: u16 = if (slot % 2 == 0) 80 else 200;
+        if (chosen[slot]) |current| {
+            if (weightDistance(fc_weight, target) >= weightDistance(current.fc_weight, target)) continue;
+        }
+        var duplicate = false;
+        for (chosen[0..slot]) |other| {
+            if (other) |o| {
+                if (std.mem.eql(u8, o.file, file)) {
+                    duplicate = true;
+                    break;
+                }
             }
         }
+        if (duplicate) continue;
+        chosen[slot] = .{ .file = file, .fc_weight = fc_weight, .italic = italic };
     }
+    return chosen;
+}
+
+/// Registers OTF families only when a view actually uses them, and never more
+/// than four faces per family. Eagerly registering every font on the system
+/// kept hundreds of megabytes of font data alive for the whole process.
+pub const Registrar = struct {
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    seen: std.StringHashMap(void),
+
+    pub fn init(allocator: std.mem.Allocator, io: std.Io) Registrar {
+        return .{ .allocator = allocator, .io = io, .seen = std.StringHashMap(void).init(allocator) };
+    }
+
+    pub fn deinit(self: *Registrar) void {
+        var it = self.seen.keyIterator();
+        while (it.next()) |key| self.allocator.free(key.*);
+        self.seen.deinit();
+    }
+
+    pub fn registerFamily(self: *Registrar, family: []const u8) void {
+        if (family.len == 0 or self.seen.contains(family)) return;
+        for (generics) |generic| {
+            if (std.ascii.eqlIgnoreCase(generic, family)) return;
+        }
+        const name = self.allocator.dupe(u8, family) catch return;
+        errdefer self.allocator.free(name);
+        self.seen.put(name, {}) catch return;
+
+        const pattern = std.fmt.allocPrint(self.allocator, ":family={s}", .{family}) catch return;
+        defer self.allocator.free(pattern);
+        const result = std.process.run(self.allocator, self.io, .{
+            .argv = &.{ "fc-list", "--format=%{family}\t%{weight}\t%{slant}\t%{file}\n", pattern },
+            .stdout_limit = .limited(256 << 10),
+            .stderr_limit = .nothing,
+        }) catch return;
+        defer self.allocator.free(result.stdout);
+        defer self.allocator.free(result.stderr);
+        switch (result.term) {
+            .exited => |code| if (code != 0) return,
+            else => return,
+        }
+
+        const faces = selectFaces(result.stdout, family);
+        for (faces) |maybe| {
+            const face = maybe orelse continue;
+            const bytes = std.Io.Dir.cwd().readFileAlloc(self.io, face.file, self.allocator, .limited(16 << 20)) catch continue;
+            defer self.allocator.free(bytes);
+            ui.registerFontFace(self.allocator, .{
+                .family = name,
+                .bytes = bytes,
+                .weight = .{ faceWeight(face.fc_weight), faceWeight(face.fc_weight) },
+                .italic = face.italic,
+                .order = 1,
+            }) catch {};
+        }
+    }
+};
+
+fn faceWeight(fc_weight: u16) u16 {
+    return @intCast(@min(@as(u32, fc_weight) * 5, 1000));
 }
 
 fn cssWeight(raw: []const u8) u16 {
     const fc_weight = std.fmt.parseInt(u16, raw, 10) catch return 400;
-    return @intCast(@min(@as(u32, fc_weight) * 5, 1000));
+    return faceWeight(fc_weight);
 }
 
 pub fn load(allocator: std.mem.Allocator, io: std.Io) List {
@@ -222,4 +304,32 @@ test "empty font output still offers generic aliases" {
     try std.testing.expectEqualStrings("Monospace", list.items[0]);
     try std.testing.expectEqualStrings("Sans", list.items[1]);
     try std.testing.expectEqualStrings("Serif", list.items[2]);
+}
+
+test "face selection keeps only the closest four OTF faces of one family" {
+    const output =
+        "Noto Sans\t80\t0\t/a.otf\n" ++
+        "Noto Sans,Symbols\t80\t0\t/b.otf\n" ++
+        "Noto Sans\t100\t0\t/c.otf\n" ++
+        "Noto Sans\t200\t0\t/d.otf\n" ++
+        "Noto Sans\t80\t1\t/e.otf\n" ++
+        "Noto Sans\t200\t1\t/f.otf\n" ++
+        "Other\t80\t0\t/g.otf\n";
+    const faces = selectFaces(output, "Noto Sans");
+    try std.testing.expectEqualStrings("/a.otf", faces[0].?.file);
+    try std.testing.expectEqualStrings("/d.otf", faces[1].?.file);
+    try std.testing.expectEqualStrings("/e.otf", faces[2].?.file);
+    try std.testing.expectEqualStrings("/f.otf", faces[3].?.file);
+
+    const aliased = selectFaces(output, "Symbols");
+    try std.testing.expectEqualStrings("/b.otf", aliased[0].?.file);
+    try std.testing.expect(aliased[1] == null);
+}
+
+test "families with indexed TTF faces need no registered OTF faces" {
+    const output =
+        "Noto Sans\t80\t0\t/a.otf\n" ++
+        "Noto Sans\t80\t0\t/b.ttf\n";
+    const faces = selectFaces(output, "Noto Sans");
+    for (faces) |face| try std.testing.expect(face == null);
 }

@@ -170,6 +170,14 @@ fn requestWindowFrame(window: *nanoui.Window) void {
     if (window.surface) |surface| surface.requestFrame();
 }
 
+fn frameAt(c: *ui.Context, now_ns: u128, deadline_ns: u128) void {
+    const remaining_ns = (deadline_ns -| now_ns) +| 2 * std.time.ns_per_ms;
+    const seconds: f32 = @floatCast(
+        @as(f64, @floatFromInt(remaining_ns)) / @as(f64, std.time.ns_per_s),
+    );
+    c.frameIn(seconds);
+}
+
 const AppState = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -187,6 +195,7 @@ const AppState = struct {
     show_settings: bool = false,
     actions: *tray_mod.ActionQueue,
     font_list: font_families.List = .{},
+    font_faces: ?font_families.Registrar = null,
     settings_view: settings_view.View = .{},
     app: ?*nanoui.App = null,
     window: ?*nanoui.Window = null,
@@ -240,7 +249,10 @@ const AppState = struct {
 
         var font_list = font_families.load(allocator, io);
         errdefer font_list.deinit(allocator);
-        font_families.registerOpenTypeFaces(allocator, io);
+        var font_faces = font_families.Registrar.init(allocator, io);
+        errdefer font_faces.deinit();
+        font_faces.registerFamily(fontFamily(value.font_family));
+        font_faces.registerFamily(fontFamily(value.bubble.font_family));
 
         return .{
             .allocator = allocator,
@@ -255,6 +267,7 @@ const AppState = struct {
             .bubbles = mode_model.BubbleController.init(value.display_timeout_ms),
             .actions = actions,
             .font_list = font_list,
+            .font_faces = font_faces,
             .settings_view = .{ .fonts = font_list.items },
             .theme = themeFrom(&value),
         };
@@ -264,6 +277,7 @@ const AppState = struct {
         self.signals.deinit(self.allocator);
         self.settings_view.deinit();
         self.font_list.deinit(self.allocator);
+        if (self.font_faces) |*faces| faces.deinit();
         self.xkb.deinit();
         self.runtime.deinit();
         self.allocator.destroy(self.runtime);
@@ -595,7 +609,13 @@ const AppState = struct {
             return;
         }
         self.scheduleOverlayPassthrough();
-        c.frameIn(0.05);
+        const timeout_ns = self.timeoutNs();
+        var expiry: ?u128 = null;
+        for (entries) |entry| {
+            const at = entry.last_active_ns + timeout_ns;
+            if (at > now_ns and (expiry == null or at < expiry.?)) expiry = at;
+        }
+        if (expiry) |at| frameAt(c, now_ns, at);
         keystroke_pills.renderKeystrokes(c, c.alloc(), &self.tracker, .{
             .position = self.config.position,
             .background = self.config.background,
@@ -621,7 +641,7 @@ const AppState = struct {
             return;
         }
         self.scheduleOverlayPassthrough();
-        c.frameIn(0.05);
+        frameAt(c, now_ns, entries[entries.len - 1].last_active_ns + self.timeoutNs());
         keystroke_pills.renderBubbles(c, c.alloc(), entries, .{
             .position = self.config.bubble.position,
             .background = self.config.bubble.background,
@@ -638,7 +658,6 @@ const AppState = struct {
     fn feedbackView(self: *AppState, c: *ui.Context) void {
         const text = self.feedback_text orelse return;
         self.scheduleOverlayPassthrough();
-        c.frameIn(0.05);
         ui.column(c, .{
             .width = .fill,
             .height = .fill,
@@ -799,6 +818,10 @@ const AppState = struct {
     }
 
     fn applyConfig(self: *AppState) void {
+        if (self.font_faces) |*faces| {
+            faces.registerFamily(fontFamily(self.config.font_family));
+            faces.registerFamily(fontFamily(self.config.bubble.font_family));
+        }
         self.router.updateConfig(.{
             .capture = self.config.keystroke_hotkey,
             .focus = self.config.bubble.hotkey,
@@ -958,6 +981,7 @@ fn testState(allocator: std.mem.Allocator, show_settings: bool) !AppState {
     state.feedback_window = null;
     state.feedback_text = null;
     state.feedback_until_ns = 0;
+    state.font_faces = null;
     return state;
 }
 
