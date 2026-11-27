@@ -200,6 +200,8 @@ const AppState = struct {
     bubble_geometry: overlay.Geometry = .{},
     gtk_shell: ?ui.Color = null,
     gtk_ink: ?ui.Color = null,
+    gtk_modifier_shell: ?ui.Color = null,
+    gtk_modifier_ink: ?ui.Color = null,
     tray: ?*nanoui.Tray = null,
     tray_menu_paused: ?bool = null,
     service: ?*single_instance.Service = null,
@@ -607,6 +609,8 @@ const AppState = struct {
             .opacity = self.config.opacity,
             .shell_override = if (self.config.background == null) self.gtk_shell else null,
             .ink_override = if (self.config.foreground == null) self.gtk_ink else null,
+            .modifier_shell_override = if (self.config.background == null) self.gtk_modifier_shell else null,
+            .modifier_ink_override = if (self.config.background == null and self.config.foreground == null) self.gtk_modifier_ink else null,
             .super_icon = self.config.super_key_icon,
             .io = self.io,
             .font_family = fontFamily(self.config.font_family),
@@ -932,9 +936,11 @@ pub fn main(init: std.process.Init) !void {
     state.applyConfig();
     try state.ensureOverlayWindows();
     if (cli.showLauncherOnStart(parsed)) try state.ensureWindow();
-    if (gtk_theme.accent()) |palette| {
+    if (gtk_theme.colors()) |palette| {
         state.gtk_shell = gtkColor(palette.background);
         state.gtk_ink = gtkColor(palette.foreground);
+        if (palette.accent_background) |rgb| state.gtk_modifier_shell = gtkColor(rgb);
+        if (palette.accent_foreground) |rgb| state.gtk_modifier_ink = gtkColor(rgb);
     }
     if (parsed.action_count > 0) wakeMain(@ptrCast(&state));
     try app.run();

@@ -1,9 +1,11 @@
-//! GTK accent colors for the feedback pills, read from the active theme.
+//! GTK theme colors for the feedback pills, read from the active theme.
 const std = @import("std");
 
 pub const Palette = struct {
     background: [3]u8,
     foreground: [3]u8,
+    accent_background: ?[3]u8 = null,
+    accent_foreground: ?[3]u8 = null,
 };
 
 const Rgba = extern struct {
@@ -29,7 +31,7 @@ fn channels(value: Rgba) [3]u8 {
     return .{ channel(value.r), channel(value.g), channel(value.b) };
 }
 
-pub fn accent() ?Palette {
+pub fn colors() ?Palette {
     var gtk = std.DynLib.open("libgtk-4.so.1") catch return null;
     defer gtk.close();
     var gobject = std.DynLib.open("libgobject-2.0.so.0") catch null;
@@ -65,12 +67,25 @@ pub fn accent() ?Palette {
     }
 
     var background = Rgba{ .r = 0, .g = 0, .b = 0, .a = 1 };
-    if (lookup_color(style, "accent_bg_color", &background) == 0 and
-        lookup_color(style, "theme_selected_bg_color", &background) == 0) return null;
+    if (lookup_color(style, "theme_bg_color", &background) == 0 and
+        lookup_color(style, "theme_base_color", &background) == 0) return null;
 
     var foreground = Rgba{ .r = 1, .g = 1, .b = 1, .a = 1 };
-    _ = lookup_color(style, "accent_fg_color", &foreground);
-    return .{ .background = channels(background), .foreground = channels(foreground) };
+    if (lookup_color(style, "card_fg_color", &foreground) == 0 and
+        lookup_color(style, "theme_fg_color", &foreground) == 0) return null;
+
+    var accent_background = Rgba{ .r = 0, .g = 0, .b = 0, .a = 1 };
+    const has_accent_background =
+        lookup_color(style, "accent_bg_color", &accent_background) != 0 or
+        lookup_color(style, "theme_selected_bg_color", &accent_background) != 0;
+    var accent_foreground = Rgba{ .r = 1, .g = 1, .b = 1, .a = 1 };
+    const has_accent_foreground = lookup_color(style, "accent_fg_color", &accent_foreground) != 0;
+    return .{
+        .background = channels(background),
+        .foreground = channels(foreground),
+        .accent_background = if (has_accent_background) channels(accent_background) else null,
+        .accent_foreground = if (has_accent_foreground) channels(accent_foreground) else null,
+    };
 }
 
 test "rgba channels clamp to bytes" {

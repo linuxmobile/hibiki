@@ -9,9 +9,6 @@ const bubble_model = @import("bubble_model.zig");
 const icons = @import("icons.zig");
 const launcher_view = @import("launcher_view.zig");
 
-const default_shell = ui.Color.hex(0xff2f61);
-const default_ink = ui.Color.hex(0x111111);
-
 pub const Options = struct {
     position: config.Position,
     background: ?[]const u8 = null,
@@ -19,6 +16,8 @@ pub const Options = struct {
     opacity: f64 = 1,
     shell_override: ?ui.Color = null,
     ink_override: ?ui.Color = null,
+    modifier_shell_override: ?ui.Color = null,
+    modifier_ink_override: ?ui.Color = null,
     super_icon: config.SuperKeyIconConfig = .{},
     io: ?std.Io = null,
     font_family: []const u8 = "",
@@ -80,13 +79,44 @@ fn colorFromHex(value: ?[]const u8, fallback: ui.Color) ui.Color {
 const Palette = struct {
     shell: ui.Color,
     ink: ui.Color,
+    modifier_shell: ui.Color,
+    modifier_ink: ui.Color,
 };
 
-fn palette(options: Options) Palette {
+fn paletteFrom(options: Options, fallback_shell: ui.Color, fallback_ink: ui.Color) Palette {
+    const shell = options.shell_override orelse colorFromHex(options.background, fallback_shell);
+    const ink = options.ink_override orelse colorFromHex(options.foreground, fallback_ink);
+    const modifier_shell = if (options.background != null)
+        shell
+    else
+        options.modifier_shell_override orelse shell;
+    const modifier_ink = if (options.background != null or options.foreground != null)
+        ink
+    else
+        options.modifier_ink_override orelse ink;
+    const opacity: f32 = @floatCast(options.opacity);
     return .{
-        .shell = (options.shell_override orelse colorFromHex(options.background, default_shell))
-            .alpha(@floatCast(options.opacity)),
-        .ink = options.ink_override orelse colorFromHex(options.foreground, default_ink),
+        .shell = shell.alpha(opacity),
+        .ink = ink,
+        .modifier_shell = modifier_shell.alpha(opacity),
+        .modifier_ink = modifier_ink,
+    };
+}
+
+fn palette(c: *ui.Context, options: Options) Palette {
+    return paletteFrom(
+        options,
+        if (c.theme.dark) c.theme.surface else c.theme.background,
+        c.theme.text,
+    );
+}
+
+fn modifierPalette(p: Palette) Palette {
+    return .{
+        .shell = p.modifier_shell,
+        .ink = p.modifier_ink,
+        .modifier_shell = p.modifier_shell,
+        .modifier_ink = p.modifier_ink,
     };
 }
 
@@ -227,7 +257,7 @@ pub fn renderKeystrokes(
     });
     defer ui.end(c);
 
-    const p = palette(options);
+    const p = palette(c, options);
     const scale = std.math.clamp(@as(f32, @floatCast(options.font_size / 1.2)), 0.25, 8);
     const radius = std.math.clamp(@as(f32, @floatCast(options.corner_radius * 30.0)), 0, 30);
     const base_family = if (options.font_family.len == 0) "Noto Sans" else options.font_family;
@@ -257,16 +287,17 @@ pub fn renderKeystrokes(
             }
             continue;
         }
-        var combo_style = pillStyleScaled(p.shell, scale);
+        const modifiers = modifierPalette(p);
+        var combo_style = pillStyleScaled(modifiers.shell, scale);
         combo_style.radius = radius;
         combo_style.corner_circular = radius >= 27;
         ui.row(c, combo_style);
         defer ui.end(c);
         for (keys, 0..) |code, position| {
             if (position > 0) {
-                ui.text(c, "+", .{ .size = 19 * scale, .weight = .bold, .color = p.ink });
+                ui.text(c, "+", .{ .size = 19 * scale, .weight = .bold, .color = modifiers.ink });
             }
-            renderKey(c, allocator, code, p, options.super_icon, hasShift(keys), options.io, options.font_family, scale);
+            renderKey(c, allocator, code, modifiers, options.super_icon, hasShift(keys), options.io, options.font_family, scale);
         }
     }
 }
@@ -334,7 +365,7 @@ pub fn renderBubbles(
     });
     defer ui.end(c);
 
-    const p = palette(options);
+    const p = palette(c, options);
     const corner = bubble_model.squareCorner(options.position);
     const radius = @min(
         @as(f32, @floatCast(std.math.clamp(options.corner_radius, 0, 1) * 50.0)),
@@ -416,4 +447,45 @@ test "super key images accept svg png and webp" {
     try std.testing.expect(supportedImage("icon.PNG"));
     try std.testing.expect(supportedImage("icon.webp"));
     try std.testing.expect(!supportedImage("icon.txt"));
+}
+
+fn expectColor(actual: ui.Color, expected: ui.Color) !void {
+    try std.testing.expectEqual(expected.r, actual.r);
+    try std.testing.expectEqual(expected.g, actual.g);
+    try std.testing.expectEqual(expected.b, actual.b);
+    try std.testing.expectEqual(expected.a, actual.a);
+}
+
+test "theme shell stays neutral while modifier combos use accent" {
+    const p = paletteFrom(.{
+        .position = .center,
+        .shell_override = ui.Color.hex(0xeeeeee),
+        .ink_override = ui.Color.hex(0x111111),
+        .modifier_shell_override = ui.Color.hex(0x0a84ff),
+        .modifier_ink_override = ui.Color.hex(0xffffff),
+        .opacity = 0.8,
+    }, ui.Color.hex(0x1c1c1e), ui.Color.hex(0xf5f5f7));
+    try expectColor(p.shell, ui.Color.hex(0xeeeeee).alpha(0.8));
+    try expectColor(p.ink, ui.Color.hex(0x111111));
+    try expectColor(p.modifier_shell, ui.Color.hex(0x0a84ff).alpha(0.8));
+    try expectColor(p.modifier_ink, ui.Color.hex(0xffffff));
+}
+
+test "configured colors apply to modifier combos too" {
+    const p = paletteFrom(.{
+        .position = .center,
+        .background = "#222222",
+        .foreground = "#dddddd",
+        .modifier_shell_override = ui.Color.hex(0x0a84ff),
+        .modifier_ink_override = ui.Color.hex(0xffffff),
+    }, ui.Color.hex(0x1c1c1e), ui.Color.hex(0xf5f5f7));
+    try expectColor(p.modifier_shell, p.shell);
+    try expectColor(p.modifier_ink, p.ink);
+}
+
+test "shell falls back to the window theme" {
+    const p = paletteFrom(.{ .position = .center }, ui.Color.hex(0x2c2c2e), ui.Color.hex(0xf5f5f7));
+    try expectColor(p.shell, ui.Color.hex(0x2c2c2e));
+    try expectColor(p.ink, ui.Color.hex(0xf5f5f7));
+    try expectColor(p.modifier_shell, p.shell);
 }
