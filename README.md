@@ -18,7 +18,7 @@ And yes, it's written in Rust, so you already know it's blazing fast and memory-
   - Compatible with **Mechvibes** sound packs (single and multi-file support).
   - Zero-copy sample playback for low latency.
   - **Sounds** are a standalone feature: enable them alongside Keystroke
-    or Bubble mode, or turn off the visualizer to *only* hear the keystrokes.
+    or Bubble mode, or turn off the visualizer to _only_ hear the keystrokes.
     Configured once under **Settings → Sounds**.
 - **Modern Configuration**:
   - Configuration migrated to `config.toml` (auto-migrates from old JSON).
@@ -178,12 +178,12 @@ typography and behavior, every mode can be themed with custom colors:
 
 ```toml
 # Keystroke mode
-background = "#1e1e2e"   # key bubble background (omit for theme default)
-foreground = "#cdd6f4"   # key label color (omit for theme default)
+background = "#1e1e2e" # key bubble background (omit for theme default)
+foreground = "#cdd6f4" # key label color (omit for theme default)
 
 [bubble]
-background = "#181825"   # bubble background
-foreground = "#cdd6f4"   # bubble text color
+background = "#181825" # bubble background
+foreground = "#cdd6f4" # bubble text color
 ```
 
 Colors accept hex (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`) or
@@ -221,8 +221,8 @@ automatically on load.
 
 ```toml
 [sound]
-enabled = true                  # play sounds on every keypress
-volume = 0.8                    # 0.0 – 1.0
+enabled = true # play sounds on every keypress
+volume = 0.8 # 0.0 – 1.0
 sound_pack = "cherrymx-blue-abs"
 
 # Extra folder to scan for your own packs (optional).
@@ -307,19 +307,19 @@ devices, so they work on any compositor (KDE, GNOME, Hyprland, Niri, Umbriel,
 Sway, …) without extra configuration. They are captured in **Settings**, and
 the current bindings are always shown in the launcher:
 
-| Action                        | Default              |
-| ----------------------------- | -------------------- |
-| Toggle keystroke / bubble     | `Ctrl + Shift + T`   |
-| Toggle focus (Bubble mode)    | `Ctrl + B`           |
-| Lose focus (Bubble mode)      | `Esc`                |
-| Pause / resume capture        | `Ctrl + P`           |
-| Switch to keystroke mode      | `Ctrl + Shift + K`   |
-| Switch to bubble mode         | `Ctrl + Shift + B`   |
+| Action                     | Default            |
+| -------------------------- | ------------------ |
+| Toggle keystroke / bubble  | `Ctrl + Shift + T` |
+| Toggle focus (Bubble mode) | `Ctrl + B`         |
+| Lose focus (Bubble mode)   | `Esc`              |
+| Pause / resume capture     | `Ctrl + P`         |
+| Switch to keystroke mode   | `Ctrl + Shift + K` |
+| Switch to bubble mode      | `Ctrl + Shift + B` |
 
 #### Avoiding conflicts with other applications
 
 Because Hibiki reads the keyboard directly, a combo it handles (for example
-`Ctrl + Shift + B`) is *also* still delivered to the focused application, which
+`Ctrl + Shift + B`) is _also_ still delivered to the focused application, which
 can trigger the browser's own shortcuts.
 
 To avoid this, Hibiki can register its hotkeys through the XDG Desktop Portal
@@ -327,11 +327,11 @@ To avoid this, Hibiki can register its hotkeys through the XDG Desktop Portal
 them to the focused app, and shows them in its own shortcut settings so they can
 be rebound. Pick the behaviour under **Settings → General → Shortcut Handling**:
 
-| Mode                 | Behaviour                                                        |
-| -------------------- | ---------------------------------------------------------------- |
+| Mode                    | Behaviour                                                                                  |
+| ----------------------- | ------------------------------------------------------------------------------------------ |
 | **Automatic** (default) | Use the portal when the desktop supports it, otherwise fall back to direct device capture. |
-| **Desktop portal**   | Only use the portal (Hotkeys are inactive if it is unavailable). |
-| **Direct (device)**  | Only use direct evdev capture, ignoring the portal.              |
+| **Desktop portal**      | Only use the portal (Hotkeys are inactive if it is unavailable).                           |
+| **Direct (device)**     | Only use direct evdev capture, ignoring the portal.                                        |
 
 The portal is available on desktops that implement it (for example recent
 GNOME and KDE Plasma); everywhere else Hibiki keeps working via direct capture.
